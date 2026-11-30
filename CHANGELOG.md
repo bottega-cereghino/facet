@@ -6,6 +6,18 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.23.0](https://github.com/bottega-cereghino/facet/compare/v0.22.0...v0.23.0) (2026-11-30)
+
+
+### Added
+
+* **reap:** let a workspace's .pnpm-store go with the clone ([#595](https://github.com/bottega-cereghino/facet/issues/595)) ([c20a55b](https://github.com/bottega-cereghino/facet/commit/c20a55bcbfaf42e3653a64e80526d0c2065795cf))
+
+
+### Fixed
+
+* **reap:** a bare or other repository inside .pnpm-store must hold ([#597](https://github.com/bottega-cereghino/facet/issues/597)) ([71138ae](https://github.com/bottega-cereghino/facet/commit/71138aead94e29e843157fbfae5b73b1a8f9af3b))
+
 ## [0.22.0](https://github.com/bottega-cereghino/facet/compare/v0.21.0...v0.22.0) (2026-11-28)
 
 
