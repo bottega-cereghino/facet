@@ -103,6 +103,10 @@ func looseFiles(git gitx.Runner, ws string, m *manifest.Manifest) (enclosing str
 		if (ownFiles[n] && e.Type().IsRegular()) || (n == claudeMD && spawnsClaudeMD(ws, m)) {
 			continue
 		}
+		// A pnpm store goes with the workspace (#593), unless a repository is in it.
+		if n == pnpmStore && pnpmStoreGoes(filepath.Join(ws, n)) {
+			continue
+		}
 		names = append(names, n)
 	}
 	enclosing = enclosingRepo(git, ws)
