@@ -505,6 +505,9 @@ func topAccounted(ws string, m *manifest.Manifest) map[string]bool {
 	if spawnsClaudeMD(ws, m) {
 		top[claudeMD] = true
 	}
+	if pnpmStoreGoes(filepath.Join(ws, pnpmStore)) {
+		top[pnpmStore] = true
+	}
 	for _, names := range [][]string{sortedKeys(m.Links), sortedKeys(m.Clones)} {
 		for _, n := range names {
 			if fi, err := os.Lstat(filepath.Join(ws, n)); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
@@ -513,4 +516,29 @@ func topAccounted(ws string, m *manifest.Manifest) map[string]bool {
 		}
 	}
 	return top
+}
+
+// pnpmStore is the store a pnpm install leaves at a workspace's root (#593).
+const pnpmStore = ".pnpm-store"
+
+// pnpmStoreGoes reports whether the store at p goes with the workspace: a real
+// directory, not a symlink or a file, with no repository inside it at any
+// depth. A repository there is walked and judged like any other, so its work
+// still holds. A store that cannot be read is left to the census to hold.
+func pnpmStoreGoes(p string) bool {
+	if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
+		return false
+	}
+	found := false
+	err := filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == ".git" {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return err == nil && !found
 }
