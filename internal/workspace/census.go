@@ -522,19 +522,19 @@ func topAccounted(ws string, m *manifest.Manifest) map[string]bool {
 const pnpmStore = ".pnpm-store"
 
 // pnpmStoreGoes reports whether the store at p goes with the workspace: a real
-// directory, not a symlink or a file, with no repository inside it at any
-// depth. A repository there is walked and judged like any other, so its work
+// directory, not a symlink or a file, with no repository in it or inside it at any
+// depth, by the marker check the clone walk uses (marksRepository). A repository there is walked and judged like any other, so its work
 // still holds. A store that cannot be read is left to the census to hold.
 func pnpmStoreGoes(p string) bool {
 	if fi, err := os.Lstat(p); err != nil || !fi.IsDir() {
 		return false
 	}
 	found := false
-	err := filepath.WalkDir(p, func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(p, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.Name() == ".git" {
+		if d.IsDir() && isCheckout(path) {
 			found = true
 			return fs.SkipAll
 		}
