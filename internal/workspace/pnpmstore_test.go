@@ -54,6 +54,22 @@ func TestReapHoldsTheNearMissesOfAPnpmStore(t *testing.T) {
 			gitOut(t, inner, "init", "-q", "-b", "main")
 			commitFile(t, inner, "work.txt", "only here\n", "inner work")
 		}},
+		{".pnpm-store/src: a bare repository inside", func(t *testing.T, ws string) {
+			inner := filepath.Join(ws, ".pnpm-store", "src")
+			mkdirs(t, inner)
+			gitOut(t, inner, "init", "-q", "--bare", "-b", "main")
+		}},
+		{".pnpm-store/src/.hg: another VCS inside", func(t *testing.T, ws string) {
+			mkdirs(t, filepath.Join(ws, ".pnpm-store", "src", ".hg"))
+		}},
+		{".pnpm-store/src/.GIT: a .git in another case", func(t *testing.T, ws string) {
+			mkdirs(t, filepath.Join(ws, ".pnpm-store", "src", ".GIT"))
+		}},
+		{".pnpm-store: a bare repository itself", func(t *testing.T, ws string) {
+			store := filepath.Join(ws, ".pnpm-store")
+			mkdirs(t, store)
+			gitOut(t, store, "init", "-q", "--bare", "-b", "main")
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -244,6 +244,16 @@ var repoMarkers = map[string]bool{
 	"_FOSSIL_":  true, // a Fossil checkout, by its older name
 }
 
+// repoMarkersFolded is repoMarkers by lower-case name. The disk is
+// case-insensitive (#383), so a .GIT is a .git.
+var repoMarkersFolded = func() map[string]bool {
+	m := make(map[string]bool, len(repoMarkers))
+	for k := range repoMarkers {
+		m[strings.ToLower(k)] = true
+	}
+	return m
+}()
+
 // marksRepository reports whether the entry d, in the directory parent, marks
 // a repository: a name in repoMarkers, a Fossil repository (one file, named
 // *.fossil by convention), or the HEAD of a bare git repository, which has no
@@ -251,7 +261,7 @@ var repoMarkers = map[string]bool{
 func marksRepository(parent string, d fs.DirEntry) bool {
 	name := d.Name()
 	switch {
-	case repoMarkers[name], strings.HasSuffix(name, ".fossil"):
+	case repoMarkersFolded[strings.ToLower(name)], strings.HasSuffix(strings.ToLower(name), ".fossil"):
 		return true
 	case name == "HEAD" && !d.IsDir():
 		return isDir(filepath.Join(parent, "objects")) && isDir(filepath.Join(parent, "refs"))
