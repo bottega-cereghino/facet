@@ -1395,7 +1395,7 @@ func TestQueueUsesAWorkspaceThatAlreadyExists(t *testing.T) {
 		t.Fatal(err)
 	}
 	spawned := false
-	got, err := prepareWorkspaceSpawn(root, "acme/widgets", 7, func() error {
+	got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 7, func() error {
 		spawned = true
 		return errors.New("should not spawn")
 	})
@@ -1414,7 +1414,7 @@ func TestQueueUsesAWorkspaceThatAlreadyExists(t *testing.T) {
 
 	// A long-lived workspace is not an issue workspace, whatever it records.
 	writeIssueWorkspace(t, root, "notes", "acme/widgets", 8)
-	if got, err := prepareWorkspaceSpawn(root, "acme/widgets", 8, func() error {
+	if got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 8, func() error {
 		d := writeIssueWorkspace(t, root, "iss-widgets-8-new", "acme/widgets", 8)
 		if d == "" {
 			return errors.New("did not write")
@@ -1429,7 +1429,7 @@ func TestQueueUsesAWorkspaceThatAlreadyExists(t *testing.T) {
 
 func TestQueueSpawnsWhenNoWorkspaceExists(t *testing.T) {
 	root := withWorkspaces(t)
-	got, err := prepareWorkspaceSpawn(root, "acme/widgets", 3, func() error {
+	got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 3, func() error {
 		writeIssueWorkspace(t, root, "iss-widgets-3-bell", "acme/widgets", 3)
 		return nil
 	})
@@ -1443,9 +1443,9 @@ func TestQueueSpawnsWhenNoWorkspaceExists(t *testing.T) {
 
 func TestQueueRefusesTwoWorkspacesForOneIssue(t *testing.T) {
 	root := withWorkspaces(t)
-	writeIssueWorkspace(t, root, "iss-a", "acme/widgets", 3)
-	writeIssueWorkspace(t, root, "iss-b", "acme/widgets", 3)
-	_, err := prepareWorkspaceSpawn(root, "acme/widgets", 3, func() error {
+	writeIssueWorkspace(t, root, "iss-widgets-3-a", "acme/widgets", 3)
+	writeIssueWorkspace(t, root, "iss-widgets-3-b", "acme/widgets", 3)
+	_, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 3, func() error {
 		t.Error("spawned despite two workspaces")
 		return nil
 	})
@@ -1456,14 +1456,14 @@ func TestQueueRefusesTwoWorkspacesForOneIssue(t *testing.T) {
 
 func TestQueueRefusesAnUnreadableIssueWorkspace(t *testing.T) {
 	root := withWorkspaces(t)
-	dir := filepath.Join(root, "iss-broken")
+	dir := filepath.Join(root, "iss-widgets-1-broken")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(manifest.Path(dir), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := prepareWorkspaceSpawn(root, "acme/widgets", 1, func() error {
+	_, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 1, func() error {
 		t.Error("spawned despite an unreadable issue workspace")
 		return nil
 	})
@@ -1472,10 +1472,77 @@ func TestQueueRefusesAnUnreadableIssueWorkspace(t *testing.T) {
 	}
 }
 
+func TestQueueReusesOnlyAWorkspaceNamedForTheIssue(t *testing.T) {
+	root := withWorkspaces(t)
+	// Directories named for issue 5 whose manifests name other issues.
+	writeIssueWorkspace(t, root, "iss-widgets-5-typo", "acme/widgets", 9)
+	writeIssueWorkspace(t, root, "iss-widgets-5-bell", "acme/gadgets", 5)
+	spawned := false
+	var ws string
+	got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 9, func() error {
+		spawned = true
+		ws = writeIssueWorkspace(t, root, "iss-widgets-9-new", "acme/widgets", 9)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !spawned || got != ws {
+		t.Fatalf("acme/widgets#9 starts in %s (spawned: %v), want its own new workspace", got, spawned)
+	}
+	got, err = prepareWorkspaceSpawn(root, "gadgets", "acme/gadgets", 5, func() error {
+		ws = writeIssueWorkspace(t, root, "iss-gadgets-5-new", "acme/gadgets", 5)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ws {
+		t.Fatalf("acme/gadgets#5 starts in %s, want %s", got, ws)
+	}
+	// A directory named for the issue is still not reused when its manifest
+	// names another issue.
+	spawned = false
+	if _, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 5, func() error {
+		spawned = true
+		writeIssueWorkspace(t, root, "iss-widgets-5-own", "acme/widgets", 5)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !spawned {
+		t.Fatal("acme/widgets#5 reused a workspace whose manifest names another issue")
+	}
+}
+
+func TestQueueReadsNoManifestOfAnotherIssuesWorkspace(t *testing.T) {
+	root := withWorkspaces(t)
+	for _, name := range []string{"iss-widgets-2-broken", "iss-gadgets-1-broken", "iss-widgets-10-broken"} {
+		dir := filepath.Join(root, name)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest.Path(dir), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ws string
+	got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 1, func() error {
+		ws = writeIssueWorkspace(t, root, "iss-widgets-1-bell", "acme/widgets", 1)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("another issue's unreadable manifest stopped this start: %v", err)
+	}
+	if got != ws {
+		t.Fatalf("workspace = %s, want %s", got, ws)
+	}
+}
+
 func TestQueueKeepsAWorkspaceAFailedSpawnLeftBehind(t *testing.T) {
 	root := withWorkspaces(t)
 	var ws string
-	got, err := prepareWorkspaceSpawn(root, "acme/widgets", 4, func() error {
+	got, err := prepareWorkspaceSpawn(root, "widgets", "acme/widgets", 4, func() error {
 		ws = writeIssueWorkspace(t, root, "iss-widgets-4-bell", "acme/widgets", 4)
 		return errors.New("already exists")
 	})
