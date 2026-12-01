@@ -572,6 +572,13 @@ is the repository's remote, so `reap` judges unpushed work as for any clone.
 The queue does not reap
 workspaces. When it stops, the directories stay, and the next time it takes
 that issue it uses the workspace already on disk instead of spawning another.
+It reuses only a directory named for that issue as spawn names it,
+`iss-<key>-<number>-<slug>` with `<key>` the repository's key in the routing
+file, and only when that directory's `.workspace.json` names the same issue.
+The queue reads no other directory's manifest, so a workspace of another issue
+is never reused, and a manifest there that cannot be read does not stop this
+issue's start or count a try against it. A manifest that cannot be read in a
+directory named for the issue is a refusal, with the fix.
 
 An issue whose agent exited with status zero is not handed out again. An agent
 that exits non-zero has failed a try: the issue is started again after `wait`.
@@ -650,8 +657,10 @@ start, and the issues are not listed.
 `TestQueueMovesOnWhenTheHighestProjectHasNoNextIssue`,
 `TestQueueDoesNotHandTheSameIssueOutTwice`,
 `TestQueueRetriesASpawnThatFailed`,
-`TestQueueRetriesWhenTheAgentCannotStart` and
-`TestQueueUsesAWorkspaceThatAlreadyExists` hold this.
+`TestQueueRetriesWhenTheAgentCannotStart`,
+`TestQueueUsesAWorkspaceThatAlreadyExists`,
+`TestQueueReusesOnlyAWorkspaceNamedForTheIssue` and
+`TestQueueReadsNoManifestOfAnotherIssuesWorkspace` hold this.
 
 ### Census
 
