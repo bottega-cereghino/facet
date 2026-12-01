@@ -32,10 +32,12 @@ const defaultQueuePrompt = "Do each issue below, in order. The workspace is {wor
 
 // queueConfig is a validated queue file. Durations and defaults are resolved.
 type queueConfig struct {
-	Max          int
-	PerRepo      int
-	Hold         []string
-	Gate         []string
+	Max     int
+	PerRepo int
+	Hold    []string
+	Gate    []string
+	// Slots is nil when the config has no slots block. Max is then the limit.
+	Slots        *queueSlots
 	Wait         time.Duration
 	Label        string
 	Priorities   string
@@ -143,6 +145,7 @@ type queueFile struct {
 	Heartbeat  string              `json:"heartbeat"`
 	Disk       *queueDiskFile      `json:"disk"`
 	Census     string              `json:"census"`
+	Slots      *queueSlotsFile     `json:"slots"`
 }
 
 func loadQueueConfig(path string) (queueConfig, error) {
@@ -154,7 +157,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -258,6 +261,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		cfg.Census = p
 	}
 	cfg.Disk, err = normalizeDisk(configPath, f.Disk)
+	if err != nil {
+		return queueConfig{}, err
+	}
+	cfg.Slots, err = normalizeSlots(f.Slots)
 	if err != nil {
 		return queueConfig{}, err
 	}
