@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,17 +15,6 @@ import (
 // whatever git's config says: git status trusts the index's marks, the clean
 // filters, the fsmonitor hook and core.worktree, and each of them can hide an
 // edit that exists nowhere else (#318).
-
-// userGit runs git in dir as a person would, without the config gitx adds,
-// and returns its trimmed output.
-func userGit(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
-	if err != nil {
-		t.Fatalf("git %v in %s: %v", args, dir, err)
-	}
-	return strings.TrimRight(string(out), "\n")
-}
 
 // blockersOf inspects ws and returns what holds it.
 func blockersOf(t *testing.T, ws string) []string {
@@ -145,11 +133,10 @@ func TestReapSeesAnEditTheFSMonitorMisses(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustGit(t, clone, "config", "core.fsmonitor", hook)
-	// Plain git, as a person runs it: facet's own git turns the monitor off.
-	userGit(t, clone, "status", "--porcelain")
-	userGit(t, clone, "status", "--porcelain")
+	mustGit(t, clone, "status", "--porcelain")
+	mustGit(t, clone, "status", "--porcelain")
 	writeTestFile(t, filepath.Join(clone, "README"), "hello\nedit the monitor missed\n")
-	if got := userGit(t, clone, "status", "--porcelain"); got != "" {
+	if got := gitOut(t, clone, "status", "--porcelain"); got != "" {
 		t.Fatalf("the hook should hide the edit from git status, got %q", got)
 	}
 	if b := blockersOf(t, ws); !blockersMention(b, "uncommitted") {

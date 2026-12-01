@@ -1257,20 +1257,6 @@ it can be adopted by an existing, versioned set of workspaces without churn.
   URL, path or remote name from the manifest puts `--` before it, so a URL such
   as `--upload-pack=<command>` is looked up as a repository and fails
   (`TestCloneTakesAURLStartingWithDashesAsARepository`).
-- **facet's git runs no hook, file-system monitor or `ext::` remote a
-  repository's config names.** Every git command facet runs starts with
-  `-c core.hooksPath=/dev/null -c core.fsmonitor=false
-  -c protocol.ext.allow=never`, and command-line config outranks every config
-  file. So inspecting, fetching, reaping or pruning a clone runs git alone,
-  whatever the clone's `.git/config` and hooks directory hold
-  (`TestRunStartsNoProgramTheRepositoryConfigNames`). This holds for every
-  facet command, including the `worktree add` and the checkout of a spawn: a
-  hook of the checkout a worktree is made from does not run either. Other keys
-  that name a program are left as configured, because git-lfs and a person's
-  own ssh and credential settings use them: a clean or smudge filter,
-  `core.sshCommand`, a credential helper, a remote's `uploadpack`. reap's
-  content check does not trust a clean filter's answer (see "`reap` sees every
-  untracked and modified file" below); the filter itself still runs.
 - **`--prune` deletes only links**, never a clone: each entry is confirmed to be
   a symlink before it is removed, so a plain directory is never mistaken for one.
 - **`reap` counts commits reachable from any local ref and from no remote.**

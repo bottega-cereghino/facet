@@ -81,29 +81,8 @@ func (Git) RunTimeout(dir string, env []string, timeout time.Duration, args ...s
 // the caller exactly as before, just with an extra unread context error.
 const waitDelay = 2 * time.Second
 
-// fixedConfig comes before every command facet runs, so a repository's own
-// config does not start a program while facet reads, fetches, reaps or
-// prunes it. Command-line config outranks every config file:
-//   - core.hooksPath=/dev/null: no hook runs. git looks for each hook under
-//     that path and finds none. A status that refreshes the index, a fetch
-//     that updates refs and a worktree removal would otherwise run whatever
-//     the repository's hooks directory holds.
-//   - core.fsmonitor=false: status and ls-files do not ask a monitor program
-//     which files changed.
-//   - protocol.ext.allow=never: an ext:: remote, which is a command line, is
-//     never run. git's default is already never; this keeps a repository's
-//     config from turning it on.
-//
-// An option the caller passes after these still wins, as git reads the last
-// value of a key.
-var fixedConfig = []string{
-	"-c", "core.hooksPath=/dev/null",
-	"-c", "core.fsmonitor=false",
-	"-c", "protocol.ext.allow=never",
-}
-
 func run(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append(append([]string(nil), fixedConfig...), args...)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
