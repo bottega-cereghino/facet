@@ -98,6 +98,32 @@ func TestOpenIssuesMapsRESTFieldsAndDropsPullRequests(t *testing.T) {
 	}
 }
 
+// The listing says who wrote each issue and how they stand in the
+// repository, so the queue can choose whose issues it starts.
+func TestOpenIssuesReadsTheAuthorAndAssociation(t *testing.T) {
+	withTempCache(t)
+	body := `[
+	  {"number": 7, "title": "Fix the bell", "state": "open", "created_at": "2026-01-02T03:04:05Z",
+	   "user": {"login": "octo", "type": "User"}, "author_association": "MEMBER"},
+	  {"number": 8, "title": "Bump", "state": "open", "created_at": "2026-01-03T03:04:05Z",
+	   "user": {"login": "helper[bot]", "type": "Bot"}, "author_association": "none"}
+	]`
+	fakeGhRoutes(t, map[string]string{page1Path: "HTTP/2.0 200 OK\r\nEtag: W/\"a\"\r\n\r\n" + body})
+	got, err := (CLI{}).OpenIssues("acme/widgets", "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("OpenIssues = %+v, want two issues", got)
+	}
+	if got[0].Author.Login != "octo" || got[0].AuthorAssociation != "MEMBER" {
+		t.Errorf("first author = %q (%q), want octo (MEMBER)", got[0].Author.Login, got[0].AuthorAssociation)
+	}
+	if got[1].Author.Login != "helper[bot]" || got[1].AuthorAssociation != "NONE" {
+		t.Errorf("second author = %q (%q), want helper[bot] (NONE)", got[1].Author.Login, got[1].AuthorAssociation)
+	}
+}
+
 func TestOpenIssuesFollowsTheNextLink(t *testing.T) {
 	withTempCache(t)
 	calls := fakeGhRoutes(t, map[string]string{

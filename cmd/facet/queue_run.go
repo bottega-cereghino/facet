@@ -289,6 +289,9 @@ type queueRunner struct {
 	// ignored is the queue-run pull requests the ownership check turns
 	// away, keyed by repo#number, for the heartbeat.
 	ignored map[string]ignoredPR
+	// authorSkips is the reason last logged for an issue whose author the
+	// config does not allow, so it is logged once rather than every tick.
+	authorSkips map[string]string
 	// noted remembers a line already logged for a key, so a refusal is
 	// logged once per head rather than once per tick.
 	noted map[string]string
@@ -589,6 +592,7 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 	ranked := orderQueued(issues, projects)
 	r.recordBlockedSkips(ranked)
 	skip := map[string]bool{}
+	r.skipAuthors(ranked, skip)
 	// The census is written after the pick, from what the pick read.
 	defer func() { r.writeCensus(ranked, skip, projects) }()
 	for {
@@ -638,6 +642,10 @@ func (r *queueRunner) recordBlockedSkips(ranked []queuedIssue) {
 	for _, iss := range ranked {
 		k := iss.key()
 		if r.inflight[k] {
+			continue
+		}
+		// skipAuthors writes this issue's one reason.
+		if ok, _ := r.cfg.Authors.allows(iss.Issue); !ok {
 			continue
 		}
 		if r.done[k] {

@@ -478,7 +478,30 @@ omitted, a `lane:` label is an ordinary agent label.
 The command is an argument list, not a shell command. One argument contains
 `{prompt}`, and that is where the task text goes. The issue title is
 substituted into the text, and a title is someone else's words, so it is
-never passed through a shell.
+never passed through a shell. Each title in `{title}` and `{issues}`, and each
+label in `{labels}`, is put on one line first: control characters, line breaks
+among them, become spaces, as in the `CLAUDE.md` spawn writes. A line of
+`{issues}` is always one issue.
+
+The queue starts an issue only when its author is one it is told to trust.
+The listing reads each issue's author and the author's association with the
+repository, as GitHub reports it. By default the queue starts issues written
+by the repository's owner, a member of the organisation that owns it, or a
+collaborator (`OWNER`, `MEMBER`, `COLLABORATOR`). An issue written by anyone
+else is not started, whoever labels it: the queue logs
+`not starting owner/repo#n: author <login> (<association>) is not in authors`
+once, writes a `skip` row with that reason to the decision log, so
+`facet queue report` counts it, and gives it the census reason
+`author_not_allowed`. Issues that a GitHub App files have the app's login,
+such as `helper[bot]`, and need that login in `authors.logins`. To start every
+author's issue, as before this check, set `"authors": {"any": true}`.
+
+```json
+"authors": {
+  "associations": ["OWNER", "MEMBER", "COLLABORATOR"],
+  "logins": ["helper[bot]"]
+}
+```
 
 | field | |
 | --- | --- |
@@ -501,6 +524,7 @@ never passed through a shell.
 | `lanes` | `command`, a program that prints which lanes have room, and `log`, a JSONL file a fallback row is appended to. Omitted means a `lane:` label always runs its own agent. |
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
+| `authors` | whose issues the queue starts (above). `associations` is a list of GitHub's author associations, and omitted means `OWNER`, `MEMBER` and `COLLABORATOR`; an empty list means none. `logins` is a list of accounts or app logins, matched without regard to case, started whatever their association. `any: true` starts every author's issue and cannot be set with the other two. Omitted means the default associations and no logins. |
 
 For example, a local newsyslog rule can use the PID file as its signal target:
 
@@ -629,6 +653,10 @@ slot the higher projects cannot fill is listed for the next project down,
 as the queue would start it. The hold file prints that nothing would
 start, and the issues are not listed.
 
+`TestQueueAuthorsDefaultToOwnerMembersAndCollaborators`,
+`TestQueueAuthorsTakeLoginsAssociationsOrAny`,
+`TestQueueSkipsAnIssueWhoseAuthorIsNotAllowed`,
+`TestQueuePromptPutsEachTitleOnOneLine`,
 `TestQueueStopsWhenTheHoldFileExists`, `TestQueueWaitsWhenTheGateFails`,
 `TestQueueGateSeesTheIssue`, `TestQueueGateDoesNotRunWhenEffortLabelsDisagree`,
 `TestQueueDryRunPrintsTheNextRunsAndDoesNotSpawn`,
@@ -663,6 +691,7 @@ gets exactly one reason:
 | --- | --- |
 | `startable` | free to start, or the issue the tick is starting |
 | `running` | an agent for it is running |
+| `author_not_allowed` | its author is not in `authors` |
 | `pr_pending`, `pr_red`, `pr_conflict` | an open pull request on its branch: checks pending or green, red, or conflicting |
 | `pr_orphan` | an open pull request on its branch that the state file does not track |
 | `blocked_label`, `blocked_after_fix` | the block label is on it; the second when the fix stage blocked it |

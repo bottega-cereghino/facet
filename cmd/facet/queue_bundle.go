@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/bottega-cereghino/facet/internal/render"
 )
 
 // aloneLabels are issue labels that are one run, whatever the agent's
@@ -140,14 +142,14 @@ func queueVars(cfg queueConfig, run []queuedIssue, ws, effort string) map[string
 	return map[string]string{
 		"repo":          iss.Repo,
 		"number":        strconv.Itoa(iss.Issue.Number),
-		"title":         iss.Issue.Title,
+		"title":         render.InlineText(iss.Issue.Title),
 		"workspace":     ws,
 		"label":         cfg.Label,
 		"url":           iss.Issue.URL,
 		"effort":        effort,
 		"issues":        issuesText(run),
 		"bundle":        strconv.Itoa(len(run)),
-		"labels":        strings.Join(iss.Issue.LabelNames(), ","),
+		"labels":        inlineLabels(iss.Issue.LabelNames()),
 		"fallback_from": "",
 		"marker":        "",
 	}
@@ -165,11 +167,22 @@ func gateArgv(cfg queueConfig, run []queuedIssue, effort string) []string {
 	return out
 }
 
-// issuesText is the {issues} value: one line per issue, repo#n: title.
+// issuesText is the {issues} value: one line per issue, repo#n: title. Each
+// title is made one line, so a line of {issues} is always one issue.
 func issuesText(run []queuedIssue) string {
 	lines := make([]string, len(run))
 	for i, iss := range run {
-		lines[i] = fmt.Sprintf("%s#%d: %s", iss.Repo, iss.Issue.Number, iss.Issue.Title)
+		lines[i] = fmt.Sprintf("%s#%d: %s", iss.Repo, iss.Issue.Number, render.InlineText(iss.Issue.Title))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// inlineLabels is the {labels} value: the labels comma-separated, each made
+// one line.
+func inlineLabels(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = render.InlineText(n)
+	}
+	return strings.Join(out, ",")
 }

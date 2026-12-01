@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -333,4 +335,122 @@ func (r *queueRunner) ignoredListLocked() []ignoredPR {
 		return nil
 	}
 	return out
+}
+
+// The associations GitHub reports for an issue's author. By default the
+// queue starts an issue only when its author is one of
+// defaultQueueAssociations: the repository's owner, a member of the
+// organisation that owns it, or a collaborator.
+var (
+	knownAssociations = []string{
+		"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR",
+		"FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN", "NONE",
+	}
+	defaultQueueAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
+)
+
+// queueAuthorsFile is the JSON shape of the authors block. Associations
+// omitted means the default; an empty list means none, so only Logins count.
+type queueAuthorsFile struct {
+	Any          bool     `json:"any"`
+	Associations []string `json:"associations"`
+	Logins       []string `json:"logins"`
+}
+
+// queueAuthors is whose issues the queue starts: any author, or an author
+// whose association is in associations or whose login is in logins. A
+// GitHub App is named by its login, such as helper[bot]: its association
+// says nothing about who installed it.
+type queueAuthors struct {
+	any          bool
+	associations map[string]bool
+	logins       map[string]bool
+}
+
+func normalizeAuthors(f *queueAuthorsFile) (*queueAuthors, error) {
+	a := &queueAuthors{associations: map[string]bool{}, logins: map[string]bool{}}
+	if f == nil {
+		for _, s := range defaultQueueAssociations {
+			a.associations[s] = true
+		}
+		return a, nil
+	}
+	if f.Any {
+		if f.Associations != nil || len(f.Logins) > 0 {
+			return nil, fmt.Errorf("queue config: authors sets any and also associations or logins\nfix: keep any: true to start every author's issue, or remove it and list whose issues may start")
+		}
+		a.any = true
+		return a, nil
+	}
+	assoc := f.Associations
+	if assoc == nil {
+		assoc = defaultQueueAssociations
+	}
+	for _, s := range assoc {
+		s = strings.ToUpper(strings.TrimSpace(s))
+		if !slices.Contains(knownAssociations, s) {
+			return nil, fmt.Errorf("queue config: authors.associations has %q\nfix: use GitHub's names: %s", s, strings.Join(knownAssociations, ", "))
+		}
+		a.associations[s] = true
+	}
+	for _, l := range f.Logins {
+		l = strings.ToLower(strings.TrimSpace(l))
+		if l == "" {
+			return nil, fmt.Errorf("queue config: authors.logins has an empty login\nfix: name each account or app login, such as helper[bot], or remove the empty entry")
+		}
+		a.logins[l] = true
+	}
+	return a, nil
+}
+
+// allows reports whether the queue may start iss and, when it may not, why.
+// A nil a allows every author. An issue whose author the listing did not
+// report is not allowed: an author the queue cannot tell is not one the
+// config named.
+func (a *queueAuthors) allows(iss ghx.Issue) (bool, string) {
+	if a == nil || a.any {
+		return true, ""
+	}
+	login := iss.Author.Login
+	if login != "" && a.logins[strings.ToLower(login)] {
+		return true, ""
+	}
+	assoc := strings.ToUpper(iss.AuthorAssociation)
+	if assoc != "" && a.associations[assoc] {
+		return true, ""
+	}
+	if login == "" {
+		login = "unknown"
+	}
+	if assoc == "" {
+		assoc = "association unknown"
+	}
+	return false, fmt.Sprintf("author %s (%s) is not in authors", login, assoc)
+}
+
+// skipAuthors marks in skip each issue of ranked whose author the config
+// does not allow. It logs each one once per reason, with the fix, and
+// writes a skip row to the decision log.
+func (r *queueRunner) skipAuthors(ranked []queuedIssue, skip map[string]bool) {
+	for _, iss := range ranked {
+		ok, why := r.cfg.Authors.allows(iss.Issue)
+		if ok {
+			continue
+		}
+		k := iss.key()
+		skip[k] = true
+		r.mu.Lock()
+		seen := r.authorSkips[k] == why
+		if !seen {
+			if r.authorSkips == nil {
+				r.authorSkips = map[string]string{}
+			}
+			r.authorSkips[k] = why
+		}
+		r.mu.Unlock()
+		if !seen {
+			r.logf("queue: not starting %s#%d: %s; to start it, add the login to authors.logins in the queue config", iss.Repo, iss.Issue.Number, why)
+		}
+		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), r.laneFor(iss), "skip", why)
+	}
 }

@@ -24,7 +24,8 @@ const openIssuePerPage = 100
 // issues endpoint also returns, are dropped.
 //
 // The result carries createdAt and labels, so a caller can order the list
-// itself. The order is not part of the result.
+// itself, and the author with their association to the repository, so a
+// caller can tell who wrote each issue. The order is not part of the result.
 func (CLI) OpenIssues(repo, label string) ([]Issue, error) {
 	if _, _, err := splitRepo("OpenIssues", repo); err != nil {
 		return nil, err
@@ -59,13 +60,15 @@ func (CLI) OpenIssues(repo, label string) ([]Issue, error) {
 // not put someone else's issue text on a command line.
 func parseOpenIssuePage(body []byte) ([]Issue, error) {
 	var raw []struct {
-		Number      int             `json:"number"`
-		Title       string          `json:"title"`
-		HTMLURL     string          `json:"html_url"`
-		State       string          `json:"state"`
-		Labels      []Label         `json:"labels"`
-		CreatedAt   string          `json:"created_at"`
-		PullRequest json.RawMessage `json:"pull_request"`
+		Number            int             `json:"number"`
+		Title             string          `json:"title"`
+		HTMLURL           string          `json:"html_url"`
+		State             string          `json:"state"`
+		Labels            []Label         `json:"labels"`
+		CreatedAt         string          `json:"created_at"`
+		User              User            `json:"user"`
+		AuthorAssociation string          `json:"author_association"`
+		PullRequest       json.RawMessage `json:"pull_request"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, err
@@ -82,6 +85,9 @@ func parseOpenIssuePage(body []byte) ([]Issue, error) {
 			State:     strings.ToUpper(r.State),
 			Labels:    r.Labels,
 			CreatedAt: r.CreatedAt,
+			Author:    r.User,
+			// Upper case, as GitHub documents it, whatever a response sends.
+			AuthorAssociation: strings.ToUpper(r.AuthorAssociation),
 		})
 	}
 	return out, nil

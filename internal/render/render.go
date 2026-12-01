@@ -205,8 +205,8 @@ func BuildIssueData(workspace, repo, branch, homeDir string, iss *ghx.Issue,
 
 	d := IssueData{
 		Workspace: workspace, Repo: repo, Issue: iss,
-		Title:  sanitizeInline(iss.Title),
-		Author: sanitizeInline(iss.Author.Login),
+		Title:  InlineText(iss.Title),
+		Author: InlineText(iss.Author.Login),
 		// The body lands under an h2; demote by two so its own h2s become h4s.
 		// Line breaks are made uniform first, so the demotion sees the same lines
 		// the quote does.
@@ -232,12 +232,13 @@ func BuildIssueData(workspace, repo, branch, homeDir string, iss *ghx.Issue,
 	return d
 }
 
-// sanitizeInline collapses every control character -- newlines, tabs, and other
+// InlineText collapses every control character -- newlines, tabs, and other
 // C0/C1 codes a crafted forge API payload can smuggle into a title even where the
 // web UI forbids them -- into single spaces. Without this a title carrying an
 // embedded newline breaks out of the H1 line and injects extra markdown at the
-// top of CLAUDE.md.
-func sanitizeInline(s string) string {
+// top of CLAUDE.md. The queue uses it for the titles and labels it places in
+// an agent's prompt, which is read line by line too.
+func InlineText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
@@ -256,7 +257,7 @@ func sanitizeInline(s string) string {
 func safeLabels(names []string) []string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		n = strings.ReplaceAll(sanitizeInline(n), "`", "'")
+		n = strings.ReplaceAll(InlineText(n), "`", "'")
 		if n != "" {
 			out = append(out, n)
 		}
