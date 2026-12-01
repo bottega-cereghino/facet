@@ -13,13 +13,18 @@ import (
 	"github.com/bottega-cereghino/facet/internal/config"
 	"github.com/bottega-cereghino/facet/internal/ghx"
 	"github.com/bottega-cereghino/facet/internal/manifest"
+	"github.com/bottega-cereghino/facet/internal/render"
 )
 
 // reapQueueWorkspace runs facet's guarded path reap for an issue workspace.
 // A missing workspace needs no cleanup; every other error is reported so the
 // operator can handle a workspace reap refused to remove.
 func reapQueueWorkspace(repo string, number int, mergedHead string) error {
-	ws, err := findIssueWorkspace(roots.Workspaces, repo, number)
+	_, homeKey, err := spawnRoute(repo)
+	if err != nil {
+		return err
+	}
+	ws, err := findIssueWorkspace(roots.Workspaces, homeKey, repo, number)
 	if err != nil {
 		return err
 	}
@@ -63,7 +68,11 @@ func reapReason(out string) string {
 // prepareWorkspace returns the workspace directory for repo#number, spawning
 // one only when there is not one already. It never deletes a workspace.
 func prepareWorkspace(repo string, number int) (string, error) {
-	return prepareWorkspaceSpawn(roots.Workspaces, repo, number, func() error {
+	_, homeKey, err := spawnRoute(repo)
+	if err != nil {
+		return "", err
+	}
+	return prepareWorkspaceSpawn(roots.Workspaces, homeKey, repo, number, func() error {
 		// Yes skips the confirmation: a queue has no one to answer the prompt.
 		// The list already required the issue to be open.
 		return runSpawn(queueSpawnOpts(repo, number))
@@ -82,8 +91,8 @@ func queueSpawnOpts(repo string, number int) spawnOpts {
 // prepareWorkspaceSpawn uses spawn only when findIssueWorkspace reports none.
 // A spawn that fails after a workspace has appeared (two queues, a moment
 // apart) returns that workspace rather than the error.
-func prepareWorkspaceSpawn(root, repo string, number int, spawn func() error) (string, error) {
-	ws, err := findIssueWorkspace(root, repo, number)
+func prepareWorkspaceSpawn(root, homeKey, repo string, number int, spawn func() error) (string, error) {
+	ws, err := findIssueWorkspace(root, homeKey, repo, number)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +100,7 @@ func prepareWorkspaceSpawn(root, repo string, number int, spawn func() error) (s
 		return ws, nil
 	}
 	spawnErr := spawn()
-	ws, err = findIssueWorkspace(root, repo, number)
+	ws, err = findIssueWorkspace(root, homeKey, repo, number)
 	if err != nil {
 		return "", err
 	}
@@ -106,11 +115,15 @@ func prepareWorkspaceSpawn(root, repo string, number int, spawn func() error) (s
 }
 
 // findIssueWorkspace looks one level down from the workspaces root, at real
-// directories whose names start with the issue prefix. A symlink is not
+// directories named for this issue as spawn names them:
+// iss-<homeKey>-<number>-<slug>. Only those manifests are read, and the
+// manifest has to name the same issue, so the name and the manifest agree.
+// A directory named for another issue is never reused, and its manifest,
+// readable or not, does not change what happens to this one. A symlink is not
 // followed, so a link cannot point the search outside the root. Two
 // workspaces for one issue is a refusal: guessing would start the agent in
 // the wrong tree.
-func findIssueWorkspace(root, repo string, number int) (string, error) {
+func findIssueWorkspace(root, homeKey, repo string, number int) (string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -118,9 +131,10 @@ func findIssueWorkspace(root, repo string, number int) (string, error) {
 		}
 		return "", fmt.Errorf("read workspaces %s: %w\nfix: FACET_WORKSPACES must be a directory", root, err)
 	}
+	prefix := render.WorkspaceName(config.IssuePrefix, homeKey, number, "")
 	var found string
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), config.IssuePrefix) {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
 			continue
 		}
 		dir := filepath.Join(root, e.Name())
