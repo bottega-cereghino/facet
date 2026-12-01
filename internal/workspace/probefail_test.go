@@ -156,3 +156,20 @@ func TestLandingProofHoldsWhenAnyProbeFails(t *testing.T) {
 		return heldBy(inspectClone(git, "repo", clone, gone, "o/repo", pr))
 	})
 }
+
+// With origin's default branch unresolved, nothing is proven landed, not even
+// a leftover branch's commit a merged pull request had: (b) alone is proof
+// only beside a default branch the other checks could read.
+func TestProofLandedNeedsADefaultBranch(t *testing.T) {
+	t.Parallel()
+	_, clone, _, pr := squashLandedWorkspace(t)
+	sha := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD"))
+	if !pr.merged[sha] {
+		t.Fatalf("setup: %s is not the merged commit", sha)
+	}
+	for _, isHead := range []bool{true, false} {
+		if proofLanded(gitx.Git{}, clone, sha, "o/repo", "", pr, isHead) {
+			t.Errorf("isHead=%v: landed with no default branch to prove it on", isHead)
+		}
+	}
+}
