@@ -78,8 +78,8 @@ func TestSanitizeInline(t *testing.T) {
 		"# inject\nreal heading": "# inject real heading",
 	}
 	for in, want := range cases {
-		if got := sanitizeInline(in); got != want {
-			t.Errorf("sanitizeInline(%q) = %q, want %q", in, got, want)
+		if got := InlineText(in); got != want {
+			t.Errorf("InlineText(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

@@ -28,6 +28,7 @@ const (
 	censusGateWait      = "gate_wait"
 	censusRetryWait     = "retry_wait"
 	censusCapped        = "capped"
+	censusAuthor        = "author_not_allowed"
 	censusLogEvery      = time.Hour
 	censusDefaultBlock  = "blocked"
 	censusFileLogSuffix = "l"
@@ -105,6 +106,9 @@ func (r *queueRunner) censusReason(iss queuedIssue, now time.Time, skipped map[s
 	}
 	if _, alive := r.activeAgentAliveLocked(k); alive {
 		return censusRunning
+	}
+	if ok, _ := r.cfg.Authors.allows(iss.Issue); !ok {
+		return censusAuthor
 	}
 	if why := r.censusPR(iss); why != "" {
 		return why
