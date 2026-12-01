@@ -755,3 +755,20 @@ func TestNetworkRemote(t *testing.T) {
 		}
 	}
 }
+
+// A clone that is its own repository is held by every linked worktree it
+// has, wherever that worktree is: its HEAD and index live in the clone's git
+// directory, which reap deletes.
+func TestOwnCloneIsHeldByALinkedWorktreeOutsideIt(t *testing.T) {
+	t.Parallel()
+	ws, clone := issueWorkspace(t)
+	outside := filepath.Join(t.TempDir(), "side")
+	gitOut(t, clone, "worktree", "add", "-q", "--detach", outside)
+	st, err := Inspect(ws, gitx.Git{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasBlocker(st, "linked worktree at") {
+		t.Fatalf("a linked worktree outside the clone does not hold it: %v", st.Blockers())
+	}
+}
