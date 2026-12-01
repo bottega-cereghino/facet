@@ -171,7 +171,7 @@ func (r *queueRunner) buildCensus(ranked []queuedIssue, skipped map[string]bool,
 	c := queueCensus{
 		At:        now.UTC(),
 		Total:     len(ranked),
-		FreeSlots: max(r.cfg.Max-r.running, 0),
+		FreeSlots: max(r.slotLimit()-r.running, 0),
 		ByReason:  map[string]int{},
 		Issues:    make([]censusIssue, 0, len(ranked)),
 	}

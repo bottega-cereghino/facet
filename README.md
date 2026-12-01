@@ -501,6 +501,7 @@ never passed through a shell.
 | `lanes` | `command`, a program that prints which lanes have room, and `log`, a JSONL file a fallback row is appended to. Omitted means a `lane:` label always runs its own agent. |
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
+| `slots` | what holds the number of runs below `max` (below). Omitted means `max` is the limit. |
 
 For example, a local newsyslog rule can use the PID file as its signal target:
 
@@ -841,6 +842,24 @@ state. A restart reads the state file, so the window is the same one.
 `TestQueueCapPassesRunsOncePerRepository`,
 `TestQueueCapFixAndLandAreNotCapped` and
 `TestQueueCapKeepsAStartAfterThePullRequestIsGone` hold this.
+
+### Slots
+
+With `slots`, the number of runs that may go at once is `min(max, pace, memory)`,
+worked out on every tick. The queue logs the number when it changes.
+
+    "slots": {
+      "pace": ["python3", "pace.py", "--room"],
+      "memory": {"reserveMB": 2048, "perRunMB": 400}
+    }
+
+- `pace` is a command. Exit 0 means the week has room: the limit is the runs
+  now going plus one, so it ramps one run per tick and never bursts. Any other
+  exit, or a command that cannot run, adds no run. Omitted means pace is not used.
+- `memory` takes free memory from `memory_pressure` (macOS), less `reserveMB`
+  (default 2048), and allows one more run per `perRunMB` (default 400). When
+  memory cannot be read, no run is added. Omitted means memory is not used.
+- A running agent is never stopped when the limit falls.
 
 ### Disk
 

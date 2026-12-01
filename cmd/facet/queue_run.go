@@ -65,7 +65,10 @@ type queueEnv struct {
 	// diskFree reports free bytes on the volume that holds path. Nil uses
 	// diskFreeBytes. A test sets it so the floor does not depend on the machine.
 	diskFree func(path string) (int64, error)
-	run      func(ctx context.Context, dir string, argv []string) error
+	// freeMemory reports free memory in bytes. Nil uses freeMemoryBytes. A
+	// test sets it so the limit does not depend on the machine.
+	freeMemory func() (int64, error)
+	run        func(ctx context.Context, dir string, argv []string) error
 	// pgidAlive reports whether any process in process group pgid is still
 	// alive. Nil uses processGroupAlive.
 	pgidAlive func(pgid int) bool
@@ -314,7 +317,11 @@ type queueRunner struct {
 	// diskSeen is set after the first disk check. diskHeld is whether that
 	// check was refusing, so the log and the decision line happen once per
 	// change rather than once per tick.
-	diskSeen   bool
+	diskSeen bool
+	// limit is the number of runs the last tick allowed (slots); limitSet
+	// says a tick chose one.
+	limit      int
+	limitSet   bool
 	diskHeld   bool
 	decisionMu sync.Mutex
 	// lastSkip is the reason of the last skip row written for each issue
@@ -444,6 +451,7 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 	// pull request takes no slot. Red first: the queue's own broken pull
 	// request before new work.
 	jobs := r.scanQueuePRs(ctx)
+	r.chooseSlots(ctx)
 	if r.full() {
 		r.pause(ctx)
 		return false, nil
@@ -566,7 +574,7 @@ func holdFile(paths []string) (string, error) {
 func (r *queueRunner) full() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.running >= r.cfg.Max
+	return r.running >= r.slotLimit()
 }
 
 // candidate returns the issues one run takes, or none when no queued issue
