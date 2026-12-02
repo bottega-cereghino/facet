@@ -348,9 +348,12 @@ func (r *queueRunner) forgetStarted(iss queuedIssue) {
 		return
 	}
 	delete(r.state.Fixes, k)
-	delete(r.state.NoPR, k)
 	delete(r.stalls, landKey(iss.Repo, s.PR))
 	if s.PR != 0 {
+		// A pull request was seen, so the exits without one are history.
+		// With none, the count stays while the issue stays listed: noteNoPR
+		// clears it when a pull request opens or the issue closes.
+		delete(r.state.NoPR, k)
 		delete(r.state.Merges, landKey(iss.Repo, s.PR))
 	}
 	if !recent {
@@ -746,8 +749,8 @@ func hasLabel(iss *ghx.Issue, label string) bool {
 }
 
 // blockNoPR labels the issue, comments why and what to do, and notifies. A
-// label that cannot be added leaves the count as it is, so the next exit
-// tries again.
+// label that cannot be added parks the issue: it is not started again, and
+// retryNoPRLabels tries only the label after wait.
 func (r *queueRunner) blockNoPR(ctx context.Context, iss queuedIssue, count int) {
 	fix := r.cfg.Fix
 	k := iss.key()
@@ -756,13 +759,21 @@ func (r *queueRunner) blockNoPR(ctx context.Context, iss queuedIssue, count int)
 		return
 	}
 	if err := r.env.addLabel(iss.Repo, iss.Issue.Number, fix.BlockLabel); err != nil {
-		r.logf("queue: %s: add label %s: %v\nfix: create the label %s in %s, or set fix.blockLabel to a label that exists; tried again at the next exit",
-			k, fix.BlockLabel, err, fix.BlockLabel, iss.Repo)
+		r.mu.Lock()
+		if rec := r.state.NoPR[k]; rec != nil {
+			rec.Unlabeled = true
+		}
+		r.labelRetry[k] = r.env.now().Add(r.cfg.Wait)
+		r.mu.Unlock()
+		r.saveState()
+		r.logf("queue: %s: add label %s: %v\nfix: create the label %s in %s, or set fix.blockLabel to a label that exists; the issue is parked, trying the label again after %s",
+			k, fix.BlockLabel, err, fix.BlockLabel, iss.Repo, r.cfg.Wait)
 		return
 	}
 	r.mu.Lock()
 	if rec := r.state.NoPR[k]; rec != nil {
 		rec.Blocked = true
+		rec.Unlabeled = false
 	}
 	r.mu.Unlock()
 	r.saveState()
@@ -782,5 +793,31 @@ func (r *queueRunner) blockNoPR(ctx context.Context, iss queuedIssue, count int)
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": "", "reason": reason}
 	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s notify: %v", k, err)
+	}
+}
+
+// retryNoPRLabels adds the block label to each parked issue whose wait is
+// over. It runs nothing else: the agent is not started again.
+func (r *queueRunner) retryNoPRLabels(ctx context.Context) {
+	if r.dry || r.state == nil || r.cfg.Fix == nil {
+		return
+	}
+	now := r.env.now()
+	r.mu.Lock()
+	var due []string
+	for k, rec := range r.state.NoPR {
+		if rec.Unlabeled && !now.Before(r.labelRetry[k]) {
+			due = append(due, k)
+		}
+	}
+	counts := map[string]int{}
+	for _, k := range due {
+		counts[k] = r.state.NoPR[k].Count
+	}
+	r.mu.Unlock()
+	for _, iss := range r.startedQueued() {
+		if n, ok := counts[iss.key()]; ok {
+			r.blockNoPR(ctx, iss, n)
+		}
 	}
 }
