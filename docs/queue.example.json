@@ -60,17 +60,18 @@
   },
   "agents": [
     {
-      "label": "codex",
-      "bundle": 1,
-      "command": ["agent", "--for", "codex", "--effort", "{effort}", "{prompt}"]
-    },
-    {
-      "label": "gemini",
+      "lane": "gemini",
+      "max": 3,
       "command": ["agent", "--for", "gemini", "--effort", "{effort}", "{prompt}"]
     },
     {
-      "label": "",
-      "command": ["agent", "--effort", "{effort}", "{prompt}"]
+      "lane": "codex",
+      "max": 2,
+      "command": ["agent", "--for", "codex", "--effort", "{effort}", "{prompt}"]
+    },
+    {
+      "lane": "claude",
+      "command": ["agent", "--for", "claude", "--effort", "{effort}", "{prompt}"]
     }
   ]
 }

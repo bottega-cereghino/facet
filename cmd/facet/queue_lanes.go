@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -85,6 +86,13 @@ func (c queueConfig) resolveAgent(labels []string, rooms map[string]string) (que
 	if err != nil {
 		return queueAgent{}, "", err
 	}
+	if a.Lane != "" {
+		open, ok := c.openLane(rooms)
+		if !ok {
+			return queueAgent{}, "", errNoLaneRoom
+		}
+		return open, "", nil
+	}
 	from := lanePreference(a.Label)
 	if from == "" || rooms == nil || !strings.EqualFold(rooms[from], "no") {
 		return a, "", nil
@@ -96,9 +104,54 @@ func (c queueConfig) resolveAgent(labels []string, rooms map[string]string) (que
 	return fb, from, nil
 }
 
+// errNoLaneRoom is the answer when every model lane is closed or full. The
+// queue starts nothing then and looks again next tick: it is no failed try.
+var errNoLaneRoom = errors.New("no model lane has room")
+
+// hasLanes reports that the agents include model lanes.
+func (c queueConfig) hasLanes() bool {
+	for _, a := range c.Agents {
+		if a.Lane != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// openLane is the first model lane, in config order, whose room is not
+// "no". A lane the lanes command does not name is open: not knowing is not
+// a closed lane.
+func (c queueConfig) openLane(rooms map[string]string) (queueAgent, bool) {
+	for _, a := range c.Agents {
+		if a.Lane != "" && !strings.EqualFold(rooms[a.Lane], "no") {
+			return a, true
+		}
+	}
+	return queueAgent{}, false
+}
+
+// roomsWithCapacity is rooms plus a "no" for each model lane that already
+// has Max runs going. running is the number of runs per agent name. The
+// result is a new map, so the pick and the run it starts share one answer.
+func (c queueConfig) roomsWithCapacity(rooms map[string]string, running map[string]int) map[string]string {
+	if !c.hasLanes() {
+		return rooms
+	}
+	out := make(map[string]string, len(rooms)+len(c.Agents))
+	for k, v := range rooms {
+		out[k] = v
+	}
+	for _, a := range c.Agents {
+		if a.Lane != "" && a.Max > 0 && running[a.Lane] >= a.Max {
+			out[a.Lane] = "no"
+		}
+	}
+	return out
+}
+
 func (c queueConfig) defaultAgent() (queueAgent, error) {
 	for i := range c.Agents {
-		if strings.TrimSpace(c.Agents[i].Label) == "" {
+		if strings.TrimSpace(c.Agents[i].Label) == "" && c.Agents[i].Lane == "" {
 			return c.Agents[i], nil
 		}
 	}

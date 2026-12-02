@@ -333,6 +333,12 @@ type queueRunner struct {
 	// rooms is this tick's lanes answer. Nil means a lane label keeps its
 	// agent. The map is not mutated after refreshRooms returns.
 	rooms map[string]string
+	// pickRooms is rooms plus a "no" for each model lane at its max, as of
+	// the last pick. The run that pick starts resolves its lane from it, so
+	// the choice made at the pick is the one the run keeps. noLane is set
+	// when the last pick found every model lane closed or full.
+	pickRooms map[string]string
+	noLane    bool
 	// fallbackMu keeps two runs from appending the lanes log at once.
 	fallbackMu sync.Mutex
 	// active, lastError and heartbeatMu back the heartbeat file.
@@ -492,7 +498,11 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 	r.setLastError(r.staleListError())
 	if len(run) == 0 {
 		r.writeHeartbeat()
-		r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+		if r.noLane {
+			r.logf("queue: no model lane has room; waiting %s", r.cfg.Wait)
+		} else {
+			r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+		}
 		r.pause(ctx)
 		return false, nil
 	}
@@ -533,7 +543,7 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
 		return true, err
 	}
-	r.start(ctx, run, r.rooms)
+	r.start(ctx, run, r.pickRooms)
 	return false, nil
 }
 
@@ -607,7 +617,16 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 		}
 		r.mu.Lock()
 		now := r.env.now()
-		rooms := r.rooms
+		rooms := r.cfg.roomsWithCapacity(r.rooms, r.runningByAgent())
+		r.pickRooms = rooms
+		r.noLane = false
+		if r.cfg.hasLanes() {
+			if _, ok := r.cfg.openLane(rooms); !ok {
+				r.noLane = true
+				r.mu.Unlock()
+				return nil, nil
+			}
+		}
 		run := bundleFor(r.cfg, ranked, func(iss queuedIssue) bool {
 			return skip[iss.key()] || r.blocked(iss, now)
 		}, rooms)
@@ -960,8 +979,8 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
 	agent := "default"
-	if a, _, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil && a.Label != "" {
-		agent = a.Label
+	if a, _, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
+		agent = a.name()
 	}
 	key := run[0].key()
 	r.mu.Lock()
@@ -1285,4 +1304,14 @@ func (r *queueRunner) prFiles(repo string, number int, got prListing) ([]string,
 		r.mu.Unlock()
 	}
 	return files, nil
+}
+
+// runningByAgent counts the runs going per agent name, from the heartbeat
+// table. The caller holds r.mu.
+func (r *queueRunner) runningByAgent() map[string]int {
+	out := map[string]int{}
+	for _, run := range r.active {
+		out[run.Agent]++
+	}
+	return out
 }
