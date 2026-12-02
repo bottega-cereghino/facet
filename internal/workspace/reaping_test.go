@@ -22,7 +22,7 @@ func TestReapRenamesBeforeDeleting(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen []string
-	hook := func(dir string) {
+	hook := func(_ string) {
 		entries, _ := os.ReadDir(root)
 		for _, e := range entries {
 			seen = append(seen, e.Name())
