@@ -366,6 +366,13 @@ data beside the code), and every worktree of a bare repository, where the
 everyday checkout is a worktree too; `facet reap <path>` still takes either.
 The worktree clones of a workspace go only with their workspace, and `reap`
 refuses one named on its own.
+A worktree that git has locked (`git worktree lock`) is held: `reap`, `--reapable`
+and `--safe` leave it and print the lock's reason. Only `facet reap <path> --force`
+removes it.
+
+A delete renames the workspace to `.facet-reaping-<name>` before it removes
+anything. If the delete stops partway, `--reapable` and `--safe` finish each
+`.facet-reaping-*` directory at the root, and say so.
 
 `facet prune` frees the disk a workspace keeps without deleting it: the
 directories in its clones that one command rebuilds (`node_modules`, `.venv`
@@ -1592,6 +1599,14 @@ it can be adopted by an existing, versioned set of workspaces without churn.
   `TestReapClosedFindsAMergeByTheHomeCommit`). It only narrows: a merged pull
   request does not take a workspace with unpushed commits
   (`TestReapClosedStillHoldsUnpushedCommits`).
+- **A locked worktree holds, and an interrupted delete is finished.** A
+  worktree git has locked is kept by `reap`, `--reapable` and `--safe`, with
+  the lock's reason; only a named `reap --force` removes it
+  (`TestReapReapableLeavesALockedWorktree`, `TestReapNamedRefusesALockedWorktree`,
+  `TestReapForceRemovesALockedWorktreeByName`). `reap` renames a workspace to
+  `.facet-reaping-<name>` before deleting it, and a sweep deletes what such a
+  delete left (`TestReapRenamesBeforeDeleting`,
+  `TestFinishReapingDeletesLeftoversOnly`, `TestReapSafeFinishesAnInterruptedDelete`).
 - **`reap --reapable` sweeps only worktrees inside their checkout**, never
   one elsewhere and never a bare repository's, so an everyday checkout that is
   a worktree, or a service run from one, keeps its ignored files

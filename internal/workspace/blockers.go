@@ -15,6 +15,15 @@ import (
 func (s *IssueState) Blockers() []string {
 	var out []string
 	for _, c := range s.Clone {
+		if c.Locked {
+			why := "no reason given"
+			if c.LockReason != "" {
+				why = "reason: " + c.LockReason
+			}
+			out = append(out, fmt.Sprintf("%s is a worktree git has locked (%s) -- `git worktree unlock` it, or name it with --force", c.Dir, why))
+		}
+	}
+	for _, c := range s.Clone {
 		for _, u := range c.Unverifiable {
 			out = append(out, fmt.Sprintf("%s: %s -- cannot confirm it is safe to delete", c.Dir, u))
 		}
