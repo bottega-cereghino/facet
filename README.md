@@ -502,6 +502,7 @@ never passed through a shell.
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
 | `slots` | what holds the number of runs below `max` (below). Omitted means `max` is the limit. |
+| `sessionCap` | ends an agent run whose context passes a size (below). Omitted means the queue never ends a run for its size. |
 
 For example, a local newsyslog rule can use the PID file as its signal target:
 
@@ -859,6 +860,33 @@ worked out on every tick. The queue logs the number when it changes.
   (default 2048), and allows one more run per `perRunMB` (default 400). When
   memory cannot be read, no run is added. Omitted means memory is not used.
 - A running agent is never stopped when the limit falls.
+
+### Session cap
+
+Optional `sessionCap` ends a Claude Code agent run whose context is too big.
+Every `interval` the queue reads the newest transcript the run wrote under
+`projects` for the run's workspace. The context is the last assistant
+message's input, cache read and cache creation tokens. At `limit` the queue
+stops the run (SIGTERM to its process group, then SIGKILL after the grace),
+comments a handover on the run's first issue, runs `notify` and starts the
+issue again after `wait`. The stop is no failed try.
+
+| `sessionCap` field | |
+| --- | --- |
+| `limit` | tokens. Omitted means 300000. |
+| `interval` | how often the transcript is read. Omitted means 30s. |
+| `projects` | Claude Code's projects folder. Omitted means `~/.claude/projects`. |
+| `notify` | the command that tells the shadow. `{repo}`, `{number}`, `{context}` and `{reason}` are replaced. Omitted sends nothing. |
+
+The agent is already stopped, so the handover is written by the queue from
+the workspace: for each clone, the branch, the commits not on `origin/main`,
+the commits not pushed, the uncommitted files, and the run's last message.
+An agent that is not Claude Code writes no transcript there and is never
+ended by this check. The 250k alarm stays with `tools/session-cap`: a
+headless run cannot be told anything.
+
+`TestQueueEndsARunPastTheSessionCap` and
+`TestQueueLeavesARunUnderTheSessionCap` hold this.
 
 ### Disk
 

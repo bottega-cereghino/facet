@@ -69,6 +69,9 @@ type queueConfig struct {
 	// Census is the census file's path; empty means no census is written.
 	// The hourly log is the same path with an l added.
 	Census string
+	// SessionCap is nil when the config has no sessionCap block. The queue
+	// then never ends a run for the size of its context.
+	SessionCap *queueSessionCap
 }
 
 // queueAgent is one command, chosen when the issue carries Label.
@@ -125,27 +128,28 @@ func (h queueHolds) paths() []string {
 
 // queueFile is the JSON shape, before defaults and checks.
 type queueFile struct {
-	Max        *int                `json:"max"`
-	PerRepo    *int                `json:"per_repo"`
-	Hold       queueHolds          `json:"hold"`
-	Gate       []string            `json:"gate"`
-	Wait       string              `json:"wait"`
-	Label      string              `json:"label"`
-	Priorities string              `json:"priorities"`
-	Repos      []string            `json:"repos"`
-	Prompt     string              `json:"prompt"`
-	Agents     []queueAgentFile    `json:"agents"`
-	Effort     queueEffortFile     `json:"effort"`
-	State      string              `json:"state"`
-	Fix        *queueFixFile       `json:"fix"`
-	Decisions  string              `json:"decisions"`
-	Lanes      *queueLanesFile     `json:"lanes"`
-	Serialize  *queueSerializeFile `json:"serialize"`
-	Cap        *queueCapFile       `json:"cap"`
-	Heartbeat  string              `json:"heartbeat"`
-	Disk       *queueDiskFile      `json:"disk"`
-	Census     string              `json:"census"`
-	Slots      *queueSlotsFile     `json:"slots"`
+	Max        *int                 `json:"max"`
+	PerRepo    *int                 `json:"per_repo"`
+	Hold       queueHolds           `json:"hold"`
+	Gate       []string             `json:"gate"`
+	Wait       string               `json:"wait"`
+	Label      string               `json:"label"`
+	Priorities string               `json:"priorities"`
+	Repos      []string             `json:"repos"`
+	Prompt     string               `json:"prompt"`
+	Agents     []queueAgentFile     `json:"agents"`
+	Effort     queueEffortFile      `json:"effort"`
+	State      string               `json:"state"`
+	Fix        *queueFixFile        `json:"fix"`
+	Decisions  string               `json:"decisions"`
+	Lanes      *queueLanesFile      `json:"lanes"`
+	Serialize  *queueSerializeFile  `json:"serialize"`
+	Cap        *queueCapFile        `json:"cap"`
+	Heartbeat  string               `json:"heartbeat"`
+	Disk       *queueDiskFile       `json:"disk"`
+	Census     string               `json:"census"`
+	Slots      *queueSlotsFile      `json:"slots"`
+	SessionCap *queueSessionCapFile `json:"sessionCap"`
 }
 
 func loadQueueConfig(path string) (queueConfig, error) {
@@ -157,7 +161,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -265,6 +269,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		return queueConfig{}, err
 	}
 	cfg.Slots, err = normalizeSlots(f.Slots)
+	if err != nil {
+		return queueConfig{}, err
+	}
+	cfg.SessionCap, err = normalizeSessionCap(f.SessionCap)
 	if err != nil {
 		return queueConfig{}, err
 	}

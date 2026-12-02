@@ -1052,9 +1052,26 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 	defer r.clearActive(run)
 	defer r.forgetRunListings(run)
-	err = r.runAgent(ctx, ws, argv, func(pid int) {
+	runCtx, stopRun := context.WithCancel(ctx)
+	capped := make(chan int, 1)
+	tdir := ""
+	if c := r.cfg.SessionCap; c != nil {
+		tdir = transcriptDir(c.Projects, ws)
+		go func() { capped <- watchSessionCap(runCtx, c, tdir, r.env.now(), stopRun) }()
+	} else {
+		capped <- 0
+	}
+	err = r.runAgent(runCtx, ws, argv, func(pid int) {
 		r.recordActive(run, pid)
 	})
+	stopRun()
+	if tokens := <-capped; tokens > 0 && ctx.Err() == nil {
+		r.logf("queue: %s#%d agent ended at %d tokens, past the session cap", iss.Repo, iss.Issue.Number, tokens)
+		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionSessionCap, fmt.Sprintf("%d tokens", tokens))
+		r.handOver(ctx, iss, ws, tokens, tdir)
+		r.deferAll(run, r.deferRetry)
+		return
+	}
 	if err == nil {
 		r.logf("queue: %s#%d agent exited, bundle %d", iss.Repo, iss.Issue.Number, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitOK, "exit 0")
