@@ -451,6 +451,7 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 	// The fix stage looks even when every slot is taken: landing a green
 	// pull request takes no slot. Red first: the queue's own broken pull
 	// request before new work.
+	r.retryNoPRLabels(ctx)
 	jobs := r.scanQueuePRs(ctx)
 	r.chooseSlots(ctx)
 	if r.full() {
@@ -866,6 +867,17 @@ func (r *queueRunner) blocked(iss queuedIssue, now time.Time) bool {
 	}
 	if until, ok := r.repoWait[iss.Repo]; ok && now.Before(until) {
 		return true
+	}
+	// GitHub's listing for the queue label still returns an issue that also
+	// carries the block label.
+	if r.cfg.Fix != nil && r.cfg.Fix.BlockLabel != "" && hasLabelFold(iss.Issue.LabelNames(), r.cfg.Fix.BlockLabel) {
+		return true
+	}
+	// A full no-PR count whose label could not be added: parked.
+	if r.state != nil {
+		if n := r.state.NoPR[k]; n != nil && n.Unlabeled {
+			return true
+		}
 	}
 	until, ok := r.retryAt[k]
 	return ok && now.Before(until)
