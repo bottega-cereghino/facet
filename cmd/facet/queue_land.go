@@ -384,7 +384,7 @@ func (r *queueRunner) stopMerging(ctx context.Context, iss queuedIssue, pr ghx.O
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": strconv.Itoa(pr.Number), "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }

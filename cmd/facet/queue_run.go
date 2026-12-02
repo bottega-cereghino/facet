@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -164,7 +165,9 @@ func runArgvTracked(ctx context.Context, dir string, argv, env []string, onStart
 		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stoppedAt atomic.Int64
 	cmd.Cancel = func() error {
+		stoppedAt.Store(time.Now().UnixNano())
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = queueStopGrace
@@ -186,10 +189,36 @@ func runArgvTracked(ctx context.Context, dir string, argv, env []string, onStart
 		}()
 	}
 	err := cmd.Wait()
+	if at := stoppedAt.Load(); at != 0 {
+		killGroupAfter(cmd.Process.Pid, time.Unix(0, at).Add(queueStopGrace))
+	}
 	if saved != nil {
 		<-saved
 	}
 	return err
+}
+
+// killGroupAfter waits until the process group pgid has no process left or
+// deadline has passed. If the group is still alive then, it sends SIGKILL to
+// the whole group: WaitDelay kills the group leader only, and a child that
+// ignores SIGTERM would survive it.
+func killGroupAfter(pgid int, deadline time.Time) {
+	for processGroupAlive(pgid) {
+		if !time.Now().Before(deadline) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// runBounded is runCmd with queueCommandTimeout: for the gate, the fix gate,
+// a cap pass and a notify command. The timeout stops only the command; ctx
+// stays the queue's own, so a caller still tells a stop from a timeout.
+func (r *queueRunner) runBounded(ctx context.Context, argv []string) error {
+	cctx, cancel := context.WithTimeout(ctx, queueCommandTimeout)
+	defer cancel()
+	return r.runCmd(cctx, "", argv, nil)
 }
 
 func (r *queueRunner) runCmd(ctx context.Context, dir string, argv []string, onStart func(pid int)) error {
@@ -248,8 +277,14 @@ func gateExit(err error) int {
 }
 
 // queueStopGrace is how long a command has to exit after the queue stops
-// it, before it is killed.
-const queueStopGrace = 10 * time.Second
+// it, before it is killed. A variable so a test can shorten it.
+var queueStopGrace = 10 * time.Second
+
+// queueCommandTimeout is how long the gate, the fix gate, a cap pass or a
+// notify command may run before it is stopped. A hung one would otherwise
+// block the queue for good while its heartbeat stays fresh. A variable so a
+// test can shorten it.
+var queueCommandTimeout = 10 * time.Minute
 
 type queueRunner struct {
 	cfg         queueConfig
@@ -926,7 +961,7 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 	}
 	stop := r.pulseHeartbeat(ctx)
 	defer stop()
-	return r.runCmd(ctx, "", gateArgv(r.cfg, run, effort), nil)
+	return r.runBounded(ctx, gateArgv(r.cfg, run, effort))
 }
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
@@ -1021,10 +1056,16 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
 	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
-	defer r.clearActive(run)
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive(run, pid)
 	})
+	if err != nil && ctx.Err() != nil {
+		// Stopped with the queue: the run did not get to finish, so it is no
+		// failed try, and its record stays for the next start to judge.
+		r.logf("queue: %s#%d agent stopped with the queue, bundle %d; not counted as a try", iss.Repo, iss.Issue.Number, len(run))
+		return
+	}
+	r.clearActive(run)
 	if err == nil {
 		r.logf("queue: %s#%d agent exited, bundle %d", iss.Repo, iss.Issue.Number, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitOK, "exit 0")

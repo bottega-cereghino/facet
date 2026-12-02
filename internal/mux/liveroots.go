@@ -1,6 +1,7 @@
 package mux
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // LiveRoots reports tmux panes, in any session, and processes -- via lsof --
@@ -102,12 +104,17 @@ func tmuxPanesUnder(dir, socket, session string) []string {
 // when something does; its stdout is read either way. Any other exit, a
 // warning on stderr, or lsof missing is an error: a directory it cannot stat
 // reads exactly like one nothing runs from.
+// lsofTimeout bounds one lsof call. A walk of a large tree under +D can hang.
+const lsofTimeout = 2 * time.Minute
+
 func lsofProcessesUnder(dir string) ([]string, error) {
 	if _, err := exec.LookPath("lsof"); err != nil {
 		return nil, fmt.Errorf("lsof is not on PATH (it ships with macOS in /usr/sbin): %w", err)
 	}
 	var stderr strings.Builder
-	cmd := exec.Command("lsof", "-FpRcfn", "+D", canonicalPath(dir))
+	ctx, cancel := context.WithTimeout(context.Background(), lsofTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "lsof", "-FpRcfn", "+D", canonicalPath(dir))
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
 	var probeErr error

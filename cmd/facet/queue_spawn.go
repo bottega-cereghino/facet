@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/bottega-cereghino/facet/internal/config"
 	"github.com/bottega-cereghino/facet/internal/ghx"
@@ -19,6 +20,9 @@ import (
 // reapQueueWorkspace runs facet's guarded path reap for an issue workspace.
 // A missing workspace needs no cleanup; every other error is reported so the
 // operator can handle a workspace reap refused to remove.
+// reapTimeout bounds the reap the queue starts after a merge.
+const reapTimeout = 5 * time.Minute
+
 func reapQueueWorkspace(repo string, number int, mergedHead string) error {
 	_, homeKey, err := spawnRoute(repo)
 	if err != nil {
@@ -39,7 +43,9 @@ func reapQueueWorkspace(repo string, number int, mergedHead string) error {
 	if mergedHead != "" {
 		args = append(args, "--merged-head", mergedHead)
 	}
-	out, err := exec.Command(exe, args...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), reapTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, exe, args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("reap workspace for %s#%d: %w: %s", repo, number, err, reapReason(string(out)))
 	}
