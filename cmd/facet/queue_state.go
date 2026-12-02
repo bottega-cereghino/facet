@@ -44,6 +44,9 @@ type queueState struct {
 type noPRRecord struct {
 	Count   int  `json:"count"`
 	Blocked bool `json:"blocked,omitempty"`
+	// Unlabeled means the count is full but the label could not be added;
+	// the issue is parked and only the label is tried again.
+	Unlabeled bool `json:"unlabeled,omitempty"`
 }
 
 // mergeHold is one pull request's refused merges. Head and Checks are what

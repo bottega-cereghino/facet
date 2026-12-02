@@ -514,21 +514,20 @@ newsyslog rules live.
 
 The order is fixed. When `priorities` is set, the queue reads that file
 again before each start. A line is a repository name (`widgets` for
-`acme/widgets`), highest first, and a `#` starts a comment. It starts work
-in the highest named project that has an open issue with the queue label
-free to start. A slot that project cannot fill, because its issues are
-running, done or waiting to retry, goes to the next project down, in order,
-one start per pick. A lower project's issue never starts ahead of a free
-one above it, even when it is older or labelled `p1`. A repository the file does not name comes
-after every named one. An edit to the file applies to the next start.
+`acme/widgets`), highest first, and a `#` starts a comment. It starts every
+project's `p1` issues first, in that order: the highest project's `p1`, then the next
+project's `p1`, and so on. Then it goes project by project through the rest:
+all of the highest project (`p2`, then `p3`, then issues with none of those),
+then the next project down. A slot that a project cannot fill, because its
+issues are running, done, blocked or waiting to retry, goes to the next
+candidate in this order, one start per pick. A repository the file does not name
+comes after every named one. An edit to the file applies to the next start.
 
-Within that project, an issue labelled `p1` is taken before `p2`, `p2`
-before `p3`, and `p3` before an issue with none of those labels. An issue
-that carries more than one of them is taken at the earliest. Within one of
-those groups the earliest `createdAt` is first. The same created time is
-broken by repository name, then by issue number. The match ignores case,
-and `p10` is not `p1`. These labels do not choose the agent unless an
-agents entry uses the same label. A milestone does not move an issue.
+An issue that carries more than one of the `p1`, `p2` and `p3` labels is taken at
+the earliest. Within one group the earliest `createdAt` is first. The same
+created time is broken by repository name, then by issue number. The match
+ignores case, and `p10` is not `p1`. These labels do not choose the agent unless
+an agents entry uses the same label. A milestone does not move an issue.
 `docs/priorities.example.txt` is an example of the file.
 
 `effort.labels` maps an issue label to a word, and `{effort}` in the command

@@ -627,16 +627,21 @@ func TestParsePriorities(t *testing.T) {
 	}
 }
 
-func TestQueueOrdersTheHighestProjectFirst(t *testing.T) {
+func TestQueueTakesEveryP1ThenGoesProjectByProject(t *testing.T) {
 	projects := []string{"Widgets", "other"}
 	issues := []queuedIssue{
 		{Repo: "acme/other", Issue: labelled(9, "2020-01-01T00:00:00Z", "urgent", "next", "p1")},
 		{Repo: "acme/widgets", Issue: labelled(2, "2026-06-01T00:00:00Z", "plain", "next")},
 		{Repo: "acme/bells", Issue: labelled(1, "2019-01-01T00:00:00Z", "old", "next", "p1")},
 		{Repo: "acme/widgets", Issue: labelled(3, "2026-01-01T00:00:00Z", "top", "next", "p1")},
+		{Repo: "acme/widgets", Issue: labelled(4, "2026-07-01T00:00:00Z", "later", "next", "p3")},
+		{Repo: "acme/widgets", Issue: labelled(5, "2026-08-01T00:00:00Z", "mid", "next", "p2")},
+		{Repo: "acme/other", Issue: labelled(6, "2020-01-01T00:00:00Z", "other mid", "next", "p2")},
 	}
 	if got, want := keys(orderQueued(issues, projects)), []string{
-		"acme/widgets#3", "acme/widgets#2", "acme/other#9", "acme/bells#1",
+		"acme/widgets#3", "acme/other#9", "acme/bells#1",
+		"acme/widgets#5", "acme/widgets#4", "acme/widgets#2",
+		"acme/other#6",
 	}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("order = %v, want %v", got, want)
 	}
@@ -675,15 +680,19 @@ func TestQueueTakesTheOldestIssueFirst(t *testing.T) {
 
 func TestQueueGivesAFreeSlotToTheNextProjectDown(t *testing.T) {
 	for _, tc := range []struct {
-		max  int
-		want string
+		max   int
+		label string
+		want  string
 	}{
-		// One slot: the higher project, though the lower issue is older and p1.
-		{1, "1"},
+		// One slot: the higher project, though the lower issue is older.
+		{1, "p2", "1"},
+		// One slot: a p1 in a lower project goes before the higher project's
+		// issue that is not p1.
+		{1, "p1", "2"},
 		// A second slot the higher project cannot fill goes down. Both agents
 		// run at once, so the order they write in is not the start order:
 		// the max 1 case and the dry-run test hold the order.
-		{2, "1,2"},
+		{2, "p2", "1,2"},
 	} {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "out")
@@ -697,7 +706,7 @@ func TestQueueGivesAFreeSlotToTheNextProjectDown(t *testing.T) {
 				case "acme/widgets":
 					return []ghx.Issue{labelled(1, "2026-06-01T00:00:00Z", "plain", "next")}, nil
 				case "acme/other":
-					return []ghx.Issue{labelled(2, "2026-01-01T00:00:00Z", "urgent", "next", "p1")}, nil
+					return []ghx.Issue{labelled(2, "2026-01-01T00:00:00Z", "urgent", "next", tc.label)}, nil
 				default:
 					return nil, fmt.Errorf("unexpected repo %s", repo)
 				}
@@ -733,7 +742,7 @@ func TestQueueMovesOnWhenTheHighestProjectHasNoNextIssue(t *testing.T) {
 				}
 				return []ghx.Issue{labelled(1, "2026-06-01T00:00:00Z", "plain", "next")}, nil
 			case "acme/other":
-				return []ghx.Issue{labelled(2, "2020-01-01T00:00:00Z", "urgent", "next", "p1")}, nil
+				return []ghx.Issue{labelled(2, "2020-01-01T00:00:00Z", "older", "next", "p2")}, nil
 			default:
 				return nil, fmt.Errorf("unexpected repo %s", repo)
 			}
@@ -2079,5 +2088,78 @@ func TestQueueGateSkipRepositoryHoldsTheWholeBundle(t *testing.T) {
 	s.stop(t)
 	if got := strings.Join(readLines(t, out), ","); got != "9" {
 		t.Fatalf("started %s, want only 9", got)
+	}
+}
+
+// A bundle's other issues have no branch of their own: the one pull request
+// closes them all. Its body counts as an open pull request for each of them
+// while the queue's account opened it.
+func TestQueueDoesNotRestartABundledIssueWhileItsPullRequestIsOpen(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Max = 3
+	issues := []ghx.Issue{
+		openIssue(1, "2026-01-01T00:00:00Z"),
+		openIssue(2, "2026-01-02T00:00:00Z"),
+		openIssue(3, "2026-01-03T00:00:00Z"),
+		openIssue(20, "2026-01-04T00:00:00Z"),
+	}
+	prs := []ghx.OpenPR{
+		{Number: 5, HeadRefName: "feature/1-bell", Author: ghx.User{Login: testViewer}, Body: "Closes #1\nCloses #2\nFixes #200\n"},
+		// A person's pull request does not count for #3, and #20 is not #2.
+		{Number: 6, HeadRefName: "person/x", Author: ghx.User{Login: "someone"}, Body: "Closes #3"},
+	}
+	var buf bytes.Buffer
+	err := dryQueue(context.Background(), cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return issues, nil },
+		prs:  func(string) ([]ghx.OpenPR, error) { return prs, nil },
+		out:  &buf,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if strings.Contains(got, "would start acme/widgets#2 ") || !strings.Contains(got, "would start acme/widgets#3") ||
+		!strings.Contains(got, "would start acme/widgets#20") {
+		t.Fatalf("dry-run =\n%s", got)
+	}
+}
+
+// A pull request listing taken before a run opened its pull request must
+// not outlive the run: a retry within the listing's life would not see it.
+func TestQueueForgetsTheListingWhenARunEnds(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	var mu sync.Mutex
+	var open []ghx.OpenPR
+	var out bytes.Buffer
+	r, err := newQueueRunner(cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return nil, nil },
+		prs: func(string) ([]ghx.OpenPR, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]ghx.OpenPR(nil), open...), nil
+		},
+		spawn: func(string, int) (string, error) { return t.TempDir(), nil },
+		run: func(context.Context, string, []string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			open = append(open, ghx.OpenPR{Number: 5, HeadRefName: "feature/1-bell"})
+			return nil
+		},
+		out: &out,
+	}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.listPRs("acme/widgets"); err != nil || len(got) != 0 {
+		t.Fatalf("first listing = %v, %v", got, err)
+	}
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "m1")
+	// The next tick starts a new round; only the cache can still be stale.
+	r.mu.Lock()
+	r.round = map[string]prListing{}
+	r.mu.Unlock()
+	got, err := r.listPRs("acme/widgets")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("listing after the run = %v, %v; want the pull request the run opened\n%s", got, err, out.String())
 	}
 }

@@ -35,9 +35,9 @@ func newQueueCmd() *cobra.Command {
 			"gains a row with fallback_from. Any other answer, or a command that fails,\n" +
 			"keeps the labelled agent. A model: label is not a preference.\n\n" +
 			"When priorities names a file, each line is a repository name, highest first,\n" +
-			"and a # starts a comment. The queue starts work only in the highest project\n" +
-			"that has an open issue with the label. Within that project it takes p1 before\n" +
-			"p2, p2 before p3, and p3 before an issue with none of those, oldest first.\n\n" +
+			"and a # starts a comment. The queue takes every project's p1 issues first,\n" +
+			"in that order, then the rest project by project: all of the highest project\n" +
+			"(p2, then p3, then unlabelled, oldest first), then the next one down.\n\n" +
 			"effort.labels maps an issue label to an effort. The default is medium.\n" +
 			"{effort} in a command is where that word goes. Two labels that name\n" +
 			"different efforts are not started. Each start is logged with its effort.\n\n" +
