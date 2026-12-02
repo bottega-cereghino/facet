@@ -23,12 +23,12 @@ func (q queuedIssue) key() string {
 }
 
 // orderQueued returns issues in the order the queue starts them.
-// projects is the priority file, highest first. A repository named there
-// comes before one named later, and before one the file does not name.
-// Within a project, p1 comes before p2, p2 before p3, and p3 before an
-// issue with none of those. Within one of those groups the oldest
-// createdAt is first, then the repository name, then the issue number.
-// A milestone does not move an issue.
+// projects is the priority file, highest first. Every p1 issue comes
+// first, project by project in that order. Then come the rest, project by
+// project: within a project p2 before p3, and p3 before an issue with none
+// of those. A repository the file does not name comes after every named
+// one. Within one group the oldest createdAt is first, then the repository
+// name, then the issue number. A milestone does not move an issue.
 func orderQueued(issues []queuedIssue, projects []string) []queuedIssue {
 	out := append([]queuedIssue(nil), issues...)
 	// Stable, so a tie that issueBefore does not break stays in the order
@@ -40,6 +40,11 @@ func orderQueued(issues []queuedIssue, projects []string) []queuedIssue {
 }
 
 func issueBefore(a, b queuedIssue, projects []string) bool {
+	// p1 everywhere first, then everything else project by project.
+	aTop, bTop := priorityRank(a.Issue) == 0, priorityRank(b.Issue) == 0
+	if aTop != bTop {
+		return aTop
+	}
 	if c := projectRank(a.Repo, projects) - projectRank(b.Repo, projects); c != 0 {
 		return c < 0
 	}
