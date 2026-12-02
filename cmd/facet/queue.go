@@ -30,6 +30,9 @@ func newQueueCmd() *cobra.Command {
 			"across all repositories, and at most per_repo agents run in one repository.\n\n" +
 			"The commands, the caps, the gate and the hold file come from the JSON config\n" +
 			"(--config, or FACET_QUEUE). docs/queue.example.json is an example.\n\n" +
+			"An agents entry with a lane name and no label is a model lane: each start goes\n" +
+			"to the first lane, in config order, whose room (lanes.command) is not \"no\"\n" +
+			"and that has fewer than its max runs going. No issue is labelled by model.\n\n" +
 			"A label lane:NAME is a preference. When lanes.command says that lane's room\n" +
 			"is \"no\", the same tick starts the empty-label agent instead, and lanes.log\n" +
 			"gains a row with fallback_from. Any other answer, or a command that fails,\n" +

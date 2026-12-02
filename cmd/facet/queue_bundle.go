@@ -94,7 +94,7 @@ func bundleKey(cfg queueConfig, iss queuedIssue, rooms map[string]string) (strin
 	if err != nil {
 		return "", "", false
 	}
-	return a.Label, effort, true
+	return a.name(), effort, true
 }
 
 func joinsBundle(cfg queueConfig, primary, iss queuedIssue, who, effort string, rooms map[string]string) bool {
@@ -124,10 +124,7 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 	for i, arg := range a.Command {
 		out[i] = expand(arg, vars)
 	}
-	who := a.Label
-	if who == "" {
-		who = "default"
-	}
+	who := a.name()
 	return out, who, from, commandSummary(a.Command, out), nil
 }
 
