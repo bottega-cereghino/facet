@@ -6,6 +6,32 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.25.0](https://github.com/bottega-cereghino/facet/compare/v0.24.0...v0.25.0) (2026-12-02)
+
+
+### Added
+
+* **queue:** one lane per model instead of model labels ([#627](https://github.com/bottega-cereghino/facet/issues/627)) ([e544d01](https://github.com/bottega-cereghino/facet/commit/e544d014bede09fe1fd8969c89e195ee78bb31cb))
+
+
+### Fixed
+
+* **queue:** wait for the notification in the five-refusals test ([#628](https://github.com/bottega-cereghino/facet/issues/628)) ([ed28904](https://github.com/bottega-cereghino/facet/commit/ed28904441ebfbf9f8e0f437c8fb5c1954a3e2d0))
+
+## [0.24.0](https://github.com/bottega-cereghino/facet/compare/v0.23.0...v0.24.0) (2026-12-02)
+
+
+### Added
+
+* **queue:** take every project's p1 first, then go project by project ([#617](https://github.com/bottega-cereghino/facet/issues/617)) ([0a2ddb5](https://github.com/bottega-cereghino/facet/commit/0a2ddb5d7224b191889e34149b5730bc04c80b5b))
+* **queue:** tie the number of concurrent runs to weekly pace and memory ([#615](https://github.com/bottega-cereghino/facet/issues/615)) ([278daf6](https://github.com/bottega-cereghino/facet/commit/278daf6068421a6b4eaf6aad4e5b7dacc20211eb))
+
+
+### Fixed
+
+* **gitx:** run git without repository hooks, fsmonitor or ext remotes ([#610](https://github.com/bottega-cereghino/facet/issues/610)) ([fa2f61d](https://github.com/bottega-cereghino/facet/commit/fa2f61daeaa03961dd1a5a7565323fc868ee4278))
+* **queue:** reuse only a workspace named for the issue ([#608](https://github.com/bottega-cereghino/facet/issues/608)) ([6bdeb2a](https://github.com/bottega-cereghino/facet/commit/6bdeb2a77acb26f899cbb1fe543429f1ea333418))
+
 ## [0.23.0](https://github.com/bottega-cereghino/facet/compare/v0.22.0...v0.23.0) (2026-11-30)
 
 

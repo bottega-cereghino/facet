@@ -20,6 +20,10 @@ func TestQueueBlocksAnIssueWhoseSpawnKeepsFailing(t *testing.T) {
 	var calls atomic.Int32
 	s := startQueue(t, cfg, queueEnv{
 		list: func(string, string) ([]ghx.Issue, error) {
+			// On GitHub the block label keeps the issue out of the list.
+			if len(labels.list()) > 0 {
+				return nil, nil
+			}
 			return []ghx.Issue{openIssue(8, "2026-01-01T00:00:00Z")}, nil
 		},
 		spawn: func(string, int) (string, error) {

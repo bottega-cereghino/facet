@@ -461,6 +461,21 @@ Nothing in the binary names an agent. An issue's labels pick the entry; the
 first match wins; the entry whose label is empty runs when none of the others
 match. Labels match without regard to case.
 
+**Model lanes.** An `agents` entry with a `lane` name and no label is a model
+lane (`{"lane":"gemini","max":3,"command":[...]}`). No issue is labelled by
+model: each pick goes to the first lane, in the order the entries are listed,
+whose room is not `no`, so the lane listed first is kept busy whenever there is
+queued work, and the next one takes what the first has no room for. `max` is
+how many runs one lane may have at once; omitted, only the queue's `max`
+limits it. A lane's room comes from `lanes.command` (below), and a lane the
+answer does not name, or an answer that cannot be read, is open: a missing
+answer is not "no room". A lane closes by itself when the command says `no`
+and opens again when it says `yes`. When every lane is closed or full the queue
+starts nothing and looks again after `wait`; that is no failed try. Model lanes
+replace the empty-label default agent, so the two cannot be set together. An
+agent that still carries a label (`plan-first`, say) is chosen by that label as
+before, and a `lane:` or `model:` label on an issue picks nothing.
+
 A label `lane:NAME` is a preference for the agent that carries it. When `lanes`
 is set, the queue runs `lanes.command` once before each start (no shell, three
 seconds). The command prints JSON, `{"lanes":[{"lane":"name","room":"yes"}]}`,
