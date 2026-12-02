@@ -407,7 +407,7 @@ func (r *queueRunner) block(ctx context.Context, iss queuedIssue, pr ghx.OpenPR,
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": strconv.Itoa(pr.Number), "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }
@@ -450,7 +450,7 @@ func (r *queueRunner) fixGate(ctx context.Context, job *fixJob) error {
 	delete(vars, "prompt")
 	stop := r.pulseHeartbeat(ctx)
 	defer stop()
-	return r.runCmd(ctx, "", expandArgv(gate, vars), nil)
+	return r.runBounded(ctx, expandArgv(gate, vars))
 }
 
 // tryFix gates and starts one fix run. It answers like tick.
@@ -550,10 +550,12 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 	r.logf("queue: fix %s PR #%d: %s, try %d of %d, in %s", k, job.pr.Number, job.reason, job.try, r.cfg.Fix.Tries, ws)
 	why := fmt.Sprintf("PR #%d (%s, try %d): %s", job.pr.Number, job.reason, job.try, commandSummary(r.cfg.Fix.Command, argv))
 	r.recordDecision(job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", "fix_start", why)
-	defer r.clearActive([]queuedIssue{job.iss})
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive([]queuedIssue{job.iss}, pid)
 	})
+	if err == nil || ctx.Err() == nil {
+		r.clearActive([]queuedIssue{job.iss})
+	}
 	var exitErr *exec.ExitError
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -670,7 +672,7 @@ func (r *queueRunner) blockFailed(ctx context.Context, iss queuedIssue, tries in
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": "", "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }
@@ -778,7 +780,7 @@ func (r *queueRunner) blockNoPR(ctx context.Context, iss queuedIssue, count int)
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": "", "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s notify: %v", k, err)
 	}
 }

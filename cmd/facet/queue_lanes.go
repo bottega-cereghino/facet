@@ -334,7 +334,7 @@ func (r *queueRunner) chooseSlots(ctx context.Context) {
 	pace, memory := -1, -1
 	var why []string
 	if s.Pace != nil {
-		err := r.runCmd(ctx, "", s.Pace, nil)
+		err := r.runBounded(ctx, s.Pace)
 		pace = paceSlots(err == nil, running)
 		if err != nil {
 			why = append(why, "pace: "+firstErrorLine(err.Error()))

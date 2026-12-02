@@ -554,8 +554,10 @@ and is the whole label. Each start is logged with the bundle size.
 
 The agent starts in the workspace directory, in a process group of its
 own, so a signal it sends its own group does not stop the queue. When the
-queue stops, it sends the agent's group SIGTERM, and SIGKILL after 10
-seconds. The agent, and a fix run (below), has `FACET_QUEUE_RUN=1` in its
+queue stops, it sends the agent's group SIGTERM, and SIGKILL to the whole
+group after 10 seconds. A stop is no failed try, and the agent's record in the
+state file stays. The gate, the fix gate, a cap pass, a pace command and a
+notify command are stopped after 10 minutes. The agent, and a fix run (below), has `FACET_QUEUE_RUN=1` in its
 environment, whatever the queue inherited, so a tool it starts can tell it
 runs inside a queue run and end with it rather than outlive it. The gate and
 the other commands the queue runs do not get it. The `CLAUDE.md` there is the one
