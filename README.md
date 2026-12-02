@@ -1032,9 +1032,9 @@ starts no other fix for it. **Blocked stays blocked**: the queue neither
 fixes nor lands that pull request again, even if it turns green; it is a
 person's now. A label that cannot be added (it does not exist in the
 repository, say) is logged with the fix and tried again after `wait`, not
-every tick. A pull request that turns green (with at least one check)
-clears its record, and one that is merged or closed drops the issue from the
-state.
+every tick. A pull request that turns green keeps its fix record (tries stay
+bounded across a green-then-red cycle), and one that is merged or closed drops
+the issue from the state.
 
 **Green but behind: update and land, no model run.** With `fix.land` (on
 unless set to `false`), every queue merge goes through the update-and-wait
@@ -1107,9 +1107,8 @@ waits.
 
 `--dry-run` lists the fix runs first (`would fix <repo>#<n> PR #<pr>:
 <reason>, try <k> of <tries>`), then new starts, together up to `max`. It
-also lists what it would land (`would update …`, `would merge …`), an issue
-it would block (`would label …`) and a record it would clear (`would clear
-the fix record …`). It adds no label, updates and merges nothing, and
+also lists what it would land (`would update …`, `would merge …`) and an issue
+it would block (`would label …`). It adds no label, updates and merges nothing, and
 writes no state. It runs the gate as for a start.
 
 `TestQueueFixesARedQueuePRBeforeANewIssue`,
@@ -1127,7 +1126,7 @@ writes no state. It runs the gate as for a start.
 `TestQueueBlocksAfterTheLastFailedTry`,
 `TestQueueKeepsABlockedIssueBlocked`,
 `TestQueueTriesAMissingBlockLabelOncePerWait`,
-`TestQueueClearsTheRecordOfAPRThatTurnedGreen`,
+`TestQueueKeepsFixTriesAcrossAGreenStreak`,
 `TestQueueDoesNotCountAFixStoppedWithTheQueue`,
 `TestQueueStateSurvivesARestart`, `TestQueueStateIsSyncedBeforeTheRenameAndAfter`,
 `TestQueueRefusesAStateFileAnotherQueueHolds`,
@@ -1148,7 +1147,7 @@ writes no state. It runs the gate as for a start.
 `TestQueueRefusesAFixThatSuppresses`, `TestQueueBacksOffAnUnreadableFixDiff`,
 `TestQueueLandsNothingWithLandOff`, `TestQueueFixPromptNamesTheBase`,
 `TestQueueDryRunListsFixRunsFirstAndWritesNothing`,
-`TestQueueDryRunSaysWhatItWouldLand`, `TestQueueDryRunSaysItWouldClearARecord`,
+`TestQueueDryRunSaysWhatItWouldLand`,
 `TestQueueSerializesTwoGreenPRsTouchingASharedFile`,
 `TestQueueLandsTwoPRsWithDisjointFiles`,
 `TestQueueBlocksMergeWhenBaseMovedAfterChecks`,

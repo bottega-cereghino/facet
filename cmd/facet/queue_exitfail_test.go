@@ -57,6 +57,13 @@ func TestQueueBlocksAndNotifiesAfterThreeNonZeroExits(t *testing.T) {
 	if got := readLines(t, notified); len(got) != 1 || got[0] != "acme/widgets#1" {
 		t.Fatalf("notify = %q", got)
 	}
+	st, err := loadQueueState(cfg.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.Failed["acme/widgets#1"] {
+		t.Fatalf("state.Failed = %v, want acme/widgets#1 recorded as blocked", st.Failed)
+	}
 }
 
 func TestQueueDoesNotStartAZeroExitAgain(t *testing.T) {

@@ -419,6 +419,10 @@ func runQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 		}
 		defer release()
 	}
+	return runQueueLocked(ctx, cfg, env)
+}
+
+func runQueueLocked(ctx context.Context, cfg queueConfig, env queueEnv) error {
 	r, err := newQueueRunner(cfg, env, false)
 	if err != nil {
 		return err
@@ -646,11 +650,13 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 		for _, iss := range hit {
 			skip[iss.key()] = true
 			pr, _ := r.openPRFor(iss)
-			r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
 			why := "open pull request from " + pr.HeadRefName
 			if pr.Number != 0 {
 				why = fmt.Sprintf("open pull request #%d from %s", pr.Number, pr.HeadRefName)
 			}
+			r.noteOnce(iss.key()+" openpr", why, func() {
+				r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
+			})
 			r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), r.laneFor(iss), "skip", why)
 		}
 	}
@@ -1036,11 +1042,11 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	ws, err := r.env.spawn(iss.Repo, iss.Issue.Number)
 	if err != nil {
-		r.setLastError(err.Error())
-		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if ctx.Err() != nil {
 			return
 		}
+		r.setLastError(err.Error())
+		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if spawnErrorMayPass(err) {
 			r.deferAll(run, r.deferRetry)
 			return
@@ -1070,7 +1076,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.noteFallback(iss, from)
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
-	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
+	startedAt := r.env.now()
 	defer r.clearActive(run)
 	defer r.forgetRunListings(run)
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -1087,6 +1093,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	})
 	stopRun()
 	if tokens := <-capped; tokens > 0 && ctx.Err() == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent ended at %d tokens, past the session cap", iss.Repo, iss.Issue.Number, tokens)
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionSessionCap, fmt.Sprintf("%d tokens", tokens))
 		r.handOver(ctx, iss, ws, tokens, tdir)
@@ -1094,6 +1101,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		return
 	}
 	if err == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited, bundle %d", iss.Repo, iss.Issue.Number, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitOK, "exit 0")
 		r.mu.Lock()
@@ -1103,6 +1111,10 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.mu.Unlock()
 		r.markRunDone(run)
 		r.noteNoPR(ctx, run[0])
+		return
+	}
+	if ctx.Err() != nil {
+		r.logf("queue: %s#%d stopped with the queue", iss.Repo, iss.Issue.Number)
 		return
 	}
 	// An ExitError means the process ran and failed. That is a failed try: the
@@ -1117,6 +1129,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		return
 	}
 	if errors.As(err, &exitErr) {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited: %v, bundle %d", iss.Repo, iss.Issue.Number, err, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitFail, firstErrorLine(err.Error()))
 		r.failRun(ctx, run, "the agent failed: "+firstErrorLine(err.Error()))
@@ -1124,9 +1137,6 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	r.setLastError(err.Error())
 	r.logf("queue: %s#%d did not start: %v", iss.Repo, iss.Issue.Number, err)
-	if ctx.Err() != nil {
-		return
-	}
 	r.deferAll(run, r.deferRetry)
 }
 

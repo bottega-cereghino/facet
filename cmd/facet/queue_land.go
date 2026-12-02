@@ -307,8 +307,10 @@ func (r *queueRunner) noteMergeRefusal(iss queuedIssue, pr ghx.OpenPR, cause err
 	}
 	h := r.state.Merges[key]
 	if h == nil || h.Head != pr.HeadRefOid || h.Checks != fp {
-		h = &mergeHold{Head: pr.HeadRefOid, Checks: fp}
+		h = &mergeHold{Issue: iss.key(), Head: pr.HeadRefOid, Checks: fp}
 		r.state.Merges[key] = h
+	} else if h.Issue == "" {
+		h.Issue = iss.key()
 	}
 	if h.Stopped {
 		r.mu.Unlock()
