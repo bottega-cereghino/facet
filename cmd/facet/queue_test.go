@@ -63,7 +63,7 @@ func TestQueueExampleConfigLoads(t *testing.T) {
 	if cfg.Lanes == nil || cfg.Lanes.Command[0] != "lanes" || filepath.Base(cfg.Lanes.Log) != "runs.jsonl" {
 		t.Fatalf("example lanes = %+v", cfg.Lanes)
 	}
-	if cfg.Agents[0].Label != "codex" || cfg.Agents[1].Label != "gemini" || cfg.Agents[2].Label != "" {
+	if cfg.Agents[0].Lane != "gemini" || cfg.Agents[1].Lane != "codex" || cfg.Agents[2].Lane != "claude" || !cfg.hasLanes() {
 		t.Fatalf("agents = %+v", cfg.Agents)
 	}
 	for _, a := range cfg.Agents {

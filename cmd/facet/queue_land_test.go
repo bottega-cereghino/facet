@@ -268,6 +268,9 @@ func TestQueueStopsMergingAfterFiveRefusals(t *testing.T) {
 		}
 	}
 	waitFor(t, "the label", func() bool { return len(labels.list()) >= 1 })
+	// The notify command runs after the label, so wait for its line rather
+	// than a fixed time: a loaded runner made the fixed wait too short.
+	waitFor(t, "the notification", func() bool { return len(readLines(t, notified)) >= 1 })
 	now.Store(start.Add(24 * time.Hour))
 	time.Sleep(150 * time.Millisecond)
 	s.stop(t)

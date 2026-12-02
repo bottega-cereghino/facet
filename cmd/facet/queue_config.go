@@ -75,17 +75,37 @@ type queueConfig struct {
 }
 
 // queueAgent is one command, chosen when the issue carries Label.
-// An empty Label is the default, used when no other entry matches.
+// An empty Label with an empty Lane is the default, used when no other
+// entry matches. An entry with a Lane and no Label is a model lane: it
+// takes the next issue in queue order whenever the lanes command says it
+// has room and fewer than Max of its runs are going (Max 0: only the
+// queue's own max limits it). Lanes are tried in the order they are listed.
 // Bundle is how many issues one run of Command takes from one repository.
 type queueAgent struct {
 	Label   string
+	Lane    string
+	Max     int
 	Command []string
 	Bundle  int
+}
+
+// name is what the heartbeat and the decision log call the agent.
+func (a queueAgent) name() string {
+	switch {
+	case a.Label != "":
+		return a.Label
+	case a.Lane != "":
+		return a.Lane
+	default:
+		return "default"
+	}
 }
 
 // queueAgentFile is the JSON shape of one agent, before defaults.
 type queueAgentFile struct {
 	Label   string   `json:"label"`
+	Lane    string   `json:"lane"`
+	Max     int      `json:"max"`
 	Command []string `json:"command"`
 	Bundle  *int     `json:"bundle"`
 }
@@ -311,6 +331,8 @@ func (f queueAgentFile) agent() queueAgent {
 	}
 	return queueAgent{
 		Label:   strings.TrimSpace(f.Label),
+		Lane:    strings.ToLower(strings.TrimSpace(f.Lane)),
+		Max:     f.Max,
 		Command: f.Command,
 		Bundle:  n,
 	}
@@ -404,10 +426,22 @@ func validateQueueAgents(queueLabel string, agents []queueAgent) error {
 		return fmt.Errorf("queue config: no agents\nfix: add an agents entry whose label is empty; that command runs when the issue carries none of the others")
 	}
 	seen := map[string]bool{}
+	lanes := map[string]bool{}
 	defaults := 0
 	for _, a := range agents {
 		label := strings.TrimSpace(a.Label)
-		if label == "" {
+		if a.Lane != "" {
+			if label != "" {
+				return fmt.Errorf("queue config: the agent labelled %q also has lane %q\nfix: a model lane has no label; it takes the next issue whenever it has room", label, a.Lane)
+			}
+			if strings.Contains(a.Lane, ":") || lanes[a.Lane] {
+				return fmt.Errorf("queue config: lane %q is not a name or is listed twice\nfix: one entry per lane, named as the lanes command names it", a.Lane)
+			}
+			if a.Max < 0 {
+				return fmt.Errorf("queue config: lane %q has max %d\nfix: set max to 1 or more, or omit it", a.Lane, a.Max)
+			}
+			lanes[a.Lane] = true
+		} else if label == "" {
 			defaults++
 		}
 		if strings.EqualFold(label, queueLabel) && label != "" {
@@ -429,6 +463,12 @@ func validateQueueAgents(queueLabel string, agents []queueAgent) error {
 		if a.Bundle < 1 || a.Bundle > maxQueueBundle {
 			return fmt.Errorf("queue config: the agent labelled %q has bundle %d\nfix: set bundle from 1 to %d, or omit it for 1", displayLabel(label), a.Bundle, maxQueueBundle)
 		}
+	}
+	if len(lanes) > 0 {
+		if defaults != 0 {
+			return fmt.Errorf("queue config: lanes and a default agent are both set\nfix: model lanes replace the default agent: remove the entry with an empty label and no lane")
+		}
+		return nil
 	}
 	if defaults != 1 {
 		return fmt.Errorf("queue config: %d agents have an empty label, want 1\nfix: one entry with an empty label is the command used when no other label matches", defaults)
@@ -487,6 +527,8 @@ func (c queueConfig) agentFor(labels []string) (queueAgent, error) {
 	for i := range c.Agents {
 		a := &c.Agents[i]
 		if strings.TrimSpace(a.Label) == "" {
+			// A lane entry stands for the lanes; the first is the static
+			// answer, and resolveAgent chooses among them by room.
 			if fallback == nil {
 				fallback = a
 			}

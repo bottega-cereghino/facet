@@ -185,6 +185,9 @@ func (r *queueRunner) laneFor(iss queuedIssue) string {
 		return ""
 	}
 	if label == "" {
+		if r.cfg.hasLanes() {
+			return "lane"
+		}
 		return "default"
 	}
 	return label
