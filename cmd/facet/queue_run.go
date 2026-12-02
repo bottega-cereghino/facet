@@ -151,9 +151,13 @@ func runArgv(ctx context.Context, dir string, argv []string) error {
 }
 
 // queueRunEnv is set in the environment of every agent run and fix run the
-// queue starts, so a tool the agent starts can tell it runs inside one: a
-// watcher that would outlive the run ends with it instead.
-const queueRunEnv = "FACET_QUEUE_RUN=1"
+// queue starts. FACET_QUEUE_RUN lets a tool the agent starts tell it runs
+// inside one: a watcher that would outlive the run ends with it instead. The
+// pagers are cat because an agent may run its commands in a pseudo-terminal,
+// where git or gh would open a pager that waits for a key nobody presses.
+func queueRunEnv() []string {
+	return []string{"FACET_QUEUE_RUN=1", "PAGER=cat", "GH_PAGER=cat", "GIT_PAGER=cat"}
+}
 
 // runArgvTracked is runArgv with env added to the queue's own environment,
 // a later entry winning over an inherited one of the same name, and
@@ -208,7 +212,7 @@ func (r *queueRunner) runAgent(ctx context.Context, dir string, argv []string, o
 	if r.env.run != nil {
 		return r.env.run(ctx, dir, argv)
 	}
-	return runArgvTracked(ctx, dir, argv, []string{queueRunEnv}, onStart)
+	return runArgvTracked(ctx, dir, argv, queueRunEnv(), onStart)
 }
 
 // gateSkipExit is the gate's exit status for "not this run": a refusal about
@@ -448,7 +452,11 @@ func (r *queueRunner) loop(ctx context.Context) error {
 
 // tick starts at most one agent, or waits. stop means the queue should exit.
 func (r *queueRunner) tick(ctx context.Context) (bool, error) {
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		if next == queueWaits {
+			r.pause(ctx)
+			return false, nil
+		}
 		return true, err
 	}
 	r.writeHeartbeat()
@@ -546,31 +554,64 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		r.pause(ctx)
 		return false, nil
 	}
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
-		return true, err
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		// A hold that appeared during the gate is waited out by the next tick.
+		return next == queueStops, err
 	}
 	r.start(ctx, run, r.pickRooms)
 	return false, nil
 }
 
-func (r *queueRunner) finishIfStopped(ctx context.Context) (bool, error) {
+// queueStep is what a tick may do after looking at the context and the hold
+// files.
+type queueStep int
+
+const (
+	// queueGoesOn: nothing stops the queue.
+	queueGoesOn queueStep = iota
+	// queueWaits: start nothing, stay in the loop and look again.
+	queueWaits
+	// queueStops: leave the loop.
+	queueStops
+)
+
+// nextStep reports what the queue may do now. A hold, or a hold file it
+// cannot look at, stops the queue only once no run is going: leaving the
+// loop waits for every run, and while it waits there is no heartbeat and a
+// removed hold is not seen.
+func (r *queueRunner) nextStep(ctx context.Context) (queueStep, error) {
 	if ctx.Err() != nil {
 		r.logf("queue: stopping")
-		return true, nil
+		return queueStops, nil
 	}
 	held, err := holdFile(r.cfg.Hold)
 	if err != nil {
 		r.setLastError(err.Error())
 		r.writeHeartbeat()
-		return true, err
+		if r.runsGoing() > 0 {
+			r.logf("queue: %v; starting nothing while runs are going", err)
+			return queueWaits, nil
+		}
+		return queueStops, err
 	}
 	r.recordHold(held)
-	if held != "" {
-		r.writeHeartbeat()
-		r.logf("queue: hold file %s exists; starting nothing", held)
-		return true, nil
+	if held == "" {
+		return queueGoesOn, nil
 	}
-	return false, nil
+	r.writeHeartbeat()
+	if n := r.runsGoing(); n > 0 {
+		r.logf("queue: hold file %s exists; starting nothing while %d run(s) finish", held, n)
+		return queueWaits, nil
+	}
+	r.logf("queue: hold file %s exists; starting nothing", held)
+	return queueStops, nil
+}
+
+// runsGoing is how many agent runs and fix runs have not ended.
+func (r *queueRunner) runsGoing() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
 }
 
 // holdFile returns the first of paths that exists, or "" when none does.

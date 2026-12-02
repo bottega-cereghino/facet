@@ -506,7 +506,7 @@ never passed through a shell.
 | --- | --- |
 | `max` | how many agents run at once across all repositories. Omitted means 6. |
 | `per_repo` | how many agents from one repository may run at once. Omitted means 2. |
-| `hold` | a file path, or a list of them. When one exists, the queue starts nothing and stops. An agent already running is left to finish. |
+| `hold` | a file path, or a list of them. When one exists, the queue starts nothing. An agent already running is left to finish: until then the queue keeps writing its heartbeat, and carries on if the file is removed. With no run going, the queue stops. |
 | `gate` | a command run before each start. Its arguments are expanded with the issue about to start (`{repo}` `{number}` `{title}` `{label}` `{url}` `{effort}` `{issues}` `{bundle}` `{labels}`). `{workspace}` is empty, because the gate runs before a workspace is spawned, and `{prompt}` is not substituted. Exit 3 skips the issue the gate was asked about, the first of the run: that issue is tried again after `wait`. The rest of the bundle forms a run again without it on the next tick, and each issue left out gets a `skip` row in the decision log. The queue goes straight on to the next run, so a refusal about one repository (a red pull request there, a `blocked` label) does not hold the others. Exit 4 skips the run's whole repository the same way: every queued issue there waits `wait`, so the gate runs once per repository. Any other non-zero exit waits `wait`, starts nothing, and tries later: a refusal about the whole queue, such as a spend cap. Omitted means there is no gate. |
 | `wait` | how long to wait before looking again. Omitted means 30s. |
 | `label` | which label marks an issue as queued. Omitted means `next`. |
@@ -644,7 +644,10 @@ no budget left) the queue makes no listing call until the reset time, and
 the heartbeat's `list_paused_until` says when.
 
 The stop is the hold file, or an interrupt. Remove the file and start
-`facet queue` again to resume.
+`facet queue` again to resume (while a run is still going, removing the file
+is enough). Every agent run and fix run has `PAGER`, `GH_PAGER` and
+`GIT_PAGER` set to `cat`, so a command run in a pseudo-terminal cannot wait
+in a pager.
 
 `facet queue --dry-run` prints the runs the next starts would take, up to
 `max`, and does not spawn a workspace or start an agent. It runs the gate.
@@ -659,7 +662,9 @@ slot the higher projects cannot fill is listed for the next project down,
 as the queue would start it. The hold file prints that nothing would
 start, and the issues are not listed.
 
-`TestQueueStopsWhenTheHoldFileExists`, `TestQueueWaitsWhenTheGateFails`,
+`TestQueueStopsWhenTheHoldFileExists`,
+`TestQueueStaysUpUnderAHoldWhileARunIsGoing`,
+`TestQueueRunsGetNoPager`, `TestQueueWaitsWhenTheGateFails`,
 `TestQueueGateSeesTheIssue`, `TestQueueGateDoesNotRunWhenEffortLabelsDisagree`,
 `TestQueueDryRunPrintsTheNextRunsAndDoesNotSpawn`,
 `TestQueueDryRunStopsWhenTheGateFails`,

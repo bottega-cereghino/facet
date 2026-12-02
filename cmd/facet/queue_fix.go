@@ -479,8 +479,8 @@ func (r *queueRunner) tryFix(ctx context.Context, job *fixJob) (bool, error) {
 		}
 		return false, nil
 	}
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
-		return true, err
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		return next == queueStops, err
 	}
 	r.startFix(ctx, job)
 	return false, nil
