@@ -14,6 +14,7 @@ func (s *IssueState) HoldKinds() []string {
 	for _, c := range s.Clone {
 		has[holdUnchecked] = has[holdUnchecked] || len(c.Unverifiable) > 0 || len(c.StaleRemotes) > 0
 		has[holdUnpushed] = has[holdUnpushed] || c.Unpushed > 0
+		has[holdLocked] = has[holdLocked] || c.Locked
 		has[holdWorktree] = has[holdWorktree] || len(c.Worktrees) > 0
 		has[holdInnerRepo] = has[holdInnerRepo] || len(c.InnerRepos) > 0 || len(c.StrayGitlinks) > 0
 		has[holdIgnored] = has[holdIgnored] || len(c.IgnoredFiles) > 0
@@ -29,6 +30,22 @@ func (s *IssueState) HoldKinds() []string {
 		if on {
 			out = append(out, holdLabels[k])
 		}
+	}
+	return out
+}
+
+// LockReasons lists the worktrees git has locked, each with its reason.
+func (s *IssueState) LockReasons() []string {
+	var out []string
+	for _, c := range s.Clone {
+		if !c.Locked {
+			continue
+		}
+		why := "no reason given"
+		if c.LockReason != "" {
+			why = c.LockReason
+		}
+		out = append(out, c.Dir+": "+why)
 	}
 	return out
 }
@@ -57,6 +74,7 @@ const (
 	holdUnaccounted
 	holdOpenPR
 	holdRunning
+	holdLocked
 	holdKindCount
 )
 
@@ -72,4 +90,5 @@ var holdLabels = [holdKindCount]string{
 	holdUnaccounted: "files no remote has",
 	holdOpenPR:      "open pull request",
 	holdRunning:     "something running",
+	holdLocked:      "locked worktree",
 }

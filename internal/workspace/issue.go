@@ -32,6 +32,11 @@ type CloneState struct {
 	// the worktree is removed, so only what removing it loses is judged: its
 	// uncommitted files and the commits only its HEAD reaches.
 	WorktreeOf string
+	// Locked is true when git holds this worktree with `git worktree lock`;
+	// LockReason is the reason it was given, possibly empty. A lock holds the
+	// worktree: only a named reap with --force removes it.
+	Locked     bool
+	LockReason string
 	// Unpushed counts commits reachable from a local ref (walkedRefs) that no
 	// remote has *and* whose content is not proven to have already landed on
 	// the remote's default branch (see proofLanded). This deliberately covers
@@ -89,9 +94,12 @@ type CloneState struct {
 // IssueState is the full picture of one workspace: an ephemeral issue
 // workspace, or -- with Issue nil -- a long-lived one `facet new` made.
 type IssueState struct {
-	Dir   string
-	Name  string
-	Issue *manifest.Issue
+	// ForceLock lets Reap remove a worktree git has locked. Only a named reap
+	// with --force sets it; a sweep never does.
+	ForceLock bool
+	Dir       string
+	Name      string
+	Issue     *manifest.Issue
 	// Worktree marks a plain linked worktree reaped on its own, not a
 	// workspace: Dir is the worktree, and Clone holds it as its one entry.
 	Worktree bool
