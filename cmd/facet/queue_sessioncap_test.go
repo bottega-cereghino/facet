@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bottega-cereghino/facet/internal/claudex"
 	"github.com/bottega-cereghino/facet/internal/ghx"
 )
 
@@ -29,12 +30,12 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func TestContextOfSumsInputAndCacheTokens(t *testing.T) {
 	dir := t.TempDir()
 	writeTranscript(t, dir, 299985)
-	got, err := contextOf(dir, time.Now().Add(-time.Hour))
+	got, err := claudex.ContextOf(dir, time.Now().Add(-time.Hour))
 	if err != nil || got != 300000 {
 		t.Fatalf("contextOf = %d, %v; want 300000", got, err)
 	}
 	// A transcript older than the run is another run's.
-	got, err = contextOf(dir, time.Now().Add(time.Hour))
+	got, err = claudex.ContextOf(dir, time.Now().Add(time.Hour))
 	if err != nil || got != 0 {
 		t.Fatalf("old transcript counted: %d, %v", got, err)
 	}

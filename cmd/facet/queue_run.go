@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bottega-cereghino/facet/internal/claudex"
 	"github.com/bottega-cereghino/facet/internal/ghx"
 )
 
@@ -1056,7 +1058,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	capped := make(chan int, 1)
 	tdir := ""
 	if c := r.cfg.SessionCap; c != nil {
-		tdir = transcriptDir(c.Projects, ws)
+		tdir = claudex.TranscriptDir(c.Projects, ws)
 		go func() { capped <- watchSessionCap(runCtx, c, tdir, r.env.now(), stopRun) }()
 	} else {
 		capped <- 0
@@ -1302,4 +1304,106 @@ func (r *queueRunner) prFiles(repo string, number int, got prListing) ([]string,
 		r.mu.Unlock()
 	}
 	return files, nil
+}
+
+// watchSessionCap reads the run's transcript every Interval. When the context
+// passes Limit it calls stop once and returns the size it saw. It returns 0
+// when ctx ends first.
+func watchSessionCap(ctx context.Context, c *queueSessionCap, tdir string, since time.Time, stop func()) int {
+	t := time.NewTicker(c.Interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-t.C:
+			n, err := claudex.ContextOf(tdir, since)
+			if err == nil && n >= c.Limit {
+				stop()
+				return n
+			}
+		}
+	}
+}
+
+// gitLines runs git in dir and returns its output lines, at most max.
+func gitLines(dir string, limit int, args ...string) []string {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return nil
+	}
+	if len(lines) > limit {
+		lines = append(lines[:limit], fmt.Sprintf("... and %d more", len(lines)-limit))
+	}
+	return lines
+}
+
+// handoverBody is the issue comment the queue writes for a run it ended: what
+// the run left in each clone of the workspace, read from git, and its last
+// words from the transcript.
+func handoverBody(ws string, tokens, limit int, last string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The queue ended this agent run: its context reached %d tokens, past the cap of %d. "+
+		"The run did not write a handover, so this one comes from the workspace. The next run starts fresh in the same workspace.\n\n", tokens, limit)
+	entries, _ := os.ReadDir(ws)
+	for _, e := range entries {
+		dir := filepath.Join(ws, e.Name())
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		branch := gitLines(dir, 1, "rev-parse", "--abbrev-ref", "HEAD")
+		fmt.Fprintf(&b, "**%s**", e.Name())
+		if len(branch) > 0 {
+			fmt.Fprintf(&b, " on `%s`", branch[0])
+		}
+		b.WriteString("\n")
+		writeList(&b, "Commits not on origin/main", gitLines(dir, 20, "log", "--oneline", "origin/main..HEAD"))
+		writeList(&b, "Commits not pushed", gitLines(dir, 20, "log", "--oneline", "@{upstream}..HEAD"))
+		writeList(&b, "Uncommitted changes (unfinished)", gitLines(dir, 30, "status", "--short"))
+		b.WriteString("\n")
+	}
+	if last = strings.TrimSpace(last); last != "" {
+		if len(last) > 1500 {
+			last = last[:1500] + "..."
+		}
+		fmt.Fprintf(&b, "The run's last message:\n\n> %s\n", strings.ReplaceAll(last, "\n", "\n> "))
+	}
+	return b.String()
+}
+
+func writeList(b *strings.Builder, title string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%s:\n", title)
+	for _, l := range lines {
+		fmt.Fprintf(b, "- `%s`\n", l)
+	}
+}
+
+// handOver comments the handover on the run's first issue and tells the
+// shadow. A failure of either is logged; the run is over either way.
+func (r *queueRunner) handOver(ctx context.Context, iss queuedIssue, ws string, tokens int, tdir string) {
+	c := r.cfg.SessionCap
+	_, last, _ := claudex.LatestUsage(tdir)
+	if r.env.comment != nil {
+		if err := r.env.comment(iss.Repo, iss.Issue.Number, handoverBody(ws, tokens, c.Limit, last)); err != nil {
+			r.logf("queue: %s#%d: comment the handover: %v", iss.Repo, iss.Issue.Number, err)
+		}
+	}
+	if len(c.Notify) == 0 {
+		return
+	}
+	reason := fmt.Sprintf("run ended at %d tokens (cap %d); handover is on the issue", tokens, c.Limit)
+	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "context": strconv.Itoa(tokens), "reason": reason}
+	if err := r.runCmd(ctx, "", expandArgv(c.Notify, vars), nil); err != nil {
+		r.logf("queue: %s#%d: notify the cap: %v", iss.Repo, iss.Issue.Number, err)
+	}
 }

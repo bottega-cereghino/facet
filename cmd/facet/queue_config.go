@@ -530,3 +530,64 @@ func expand(s string, vars map[string]string) string {
 		s = rest[j+1:]
 	}
 }
+
+const (
+	// defaultSessionCapLimit is the context size, in tokens, at which the
+	// queue ends a run (the fleet's cap for every session).
+	defaultSessionCapLimit = 300000
+	// defaultSessionCapInterval is how often the queue reads the transcript.
+	defaultSessionCapInterval = 30 * time.Second
+)
+
+// queueSessionCap ends an agent run whose context grows past Limit. Nil means
+// the queue never ends a run for its size.
+type queueSessionCap struct {
+	Limit int
+	// Projects is the directory where Claude Code keeps one folder of
+	// transcripts per working directory.
+	Projects string
+	Interval time.Duration
+	// Notify is the command that tells the shadow. {repo}, {number},
+	// {context} and {reason} are replaced.
+	Notify []string
+}
+
+// queueSessionCapFile is the JSON shape of sessionCap, before defaults.
+type queueSessionCapFile struct {
+	Limit    *int     `json:"limit"`
+	Projects string   `json:"projects"`
+	Interval string   `json:"interval"`
+	Notify   []string `json:"notify"`
+}
+
+func normalizeSessionCap(raw *queueSessionCapFile) (*queueSessionCap, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	c := &queueSessionCap{Limit: defaultSessionCapLimit, Interval: defaultSessionCapInterval, Notify: raw.Notify}
+	if raw.Limit != nil {
+		if *raw.Limit < 1 {
+			return nil, fmt.Errorf("queue config: sessionCap.limit is %d\nfix: set limit to a number of tokens, such as 300000, or omit it", *raw.Limit)
+		}
+		c.Limit = *raw.Limit
+	}
+	if s := strings.TrimSpace(raw.Interval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("queue config: sessionCap.interval %q is not a duration\nfix: use a Go duration such as 30s", raw.Interval)
+		}
+		c.Interval = d
+	}
+	c.Projects = strings.TrimSpace(raw.Projects)
+	if c.Projects == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("queue config: sessionCap.projects is not set and the home directory is unknown: %w\nfix: set sessionCap.projects to Claude Code's projects directory", err)
+		}
+		c.Projects = filepath.Join(home, ".claude", "projects")
+	}
+	if len(c.Notify) > 0 && strings.TrimSpace(c.Notify[0]) == "" {
+		return nil, fmt.Errorf("queue config: sessionCap.notify has an empty command\nfix: set sessionCap.notify to an argument list, or omit it")
+	}
+	return c, nil
+}
