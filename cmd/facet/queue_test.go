@@ -2081,3 +2081,76 @@ func TestQueueGateSkipRepositoryHoldsTheWholeBundle(t *testing.T) {
 		t.Fatalf("started %s, want only 9", got)
 	}
 }
+
+// A bundle's other issues have no branch of their own: the one pull request
+// closes them all. Its body counts as an open pull request for each of them
+// while the queue's account opened it.
+func TestQueueDoesNotRestartABundledIssueWhileItsPullRequestIsOpen(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Max = 3
+	issues := []ghx.Issue{
+		openIssue(1, "2026-01-01T00:00:00Z"),
+		openIssue(2, "2026-01-02T00:00:00Z"),
+		openIssue(3, "2026-01-03T00:00:00Z"),
+		openIssue(20, "2026-01-04T00:00:00Z"),
+	}
+	prs := []ghx.OpenPR{
+		{Number: 5, HeadRefName: "feature/1-bell", Author: ghx.User{Login: testViewer}, Body: "Closes #1\nCloses #2\nFixes #200\n"},
+		// A person's pull request does not count for #3, and #20 is not #2.
+		{Number: 6, HeadRefName: "person/x", Author: ghx.User{Login: "someone"}, Body: "Closes #3"},
+	}
+	var buf bytes.Buffer
+	err := dryQueue(context.Background(), cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return issues, nil },
+		prs:  func(string) ([]ghx.OpenPR, error) { return prs, nil },
+		out:  &buf,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if strings.Contains(got, "would start acme/widgets#2 ") || !strings.Contains(got, "would start acme/widgets#3") ||
+		!strings.Contains(got, "would start acme/widgets#20") {
+		t.Fatalf("dry-run =\n%s", got)
+	}
+}
+
+// A pull request listing taken before a run opened its pull request must
+// not outlive the run: a retry within the listing's life would not see it.
+func TestQueueForgetsTheListingWhenARunEnds(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	var mu sync.Mutex
+	var open []ghx.OpenPR
+	var out bytes.Buffer
+	r, err := newQueueRunner(cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return nil, nil },
+		prs: func(string) ([]ghx.OpenPR, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]ghx.OpenPR(nil), open...), nil
+		},
+		spawn: func(string, int) (string, error) { return t.TempDir(), nil },
+		run: func(context.Context, string, []string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			open = append(open, ghx.OpenPR{Number: 5, HeadRefName: "feature/1-bell"})
+			return nil
+		},
+		out: &out,
+	}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.listPRs("acme/widgets"); err != nil || len(got) != 0 {
+		t.Fatalf("first listing = %v, %v", got, err)
+	}
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "m1")
+	// The next tick starts a new round; only the cache can still be stale.
+	r.mu.Lock()
+	r.round = map[string]prListing{}
+	r.mu.Unlock()
+	got, err := r.listPRs("acme/widgets")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("listing after the run = %v, %v; want the pull request the run opened\n%s", got, err, out.String())
+	}
+}
