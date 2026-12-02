@@ -69,6 +69,9 @@ type queueConfig struct {
 	// Census is the census file's path; empty means no census is written.
 	// The hourly log is the same path with an l added.
 	Census string
+	// SessionCap is nil when the config has no sessionCap block. The queue
+	// then never ends a run for the size of its context.
+	SessionCap *queueSessionCap
 }
 
 // queueAgent is one command, chosen when the issue carries Label.
@@ -145,27 +148,28 @@ func (h queueHolds) paths() []string {
 
 // queueFile is the JSON shape, before defaults and checks.
 type queueFile struct {
-	Max        *int                `json:"max"`
-	PerRepo    *int                `json:"per_repo"`
-	Hold       queueHolds          `json:"hold"`
-	Gate       []string            `json:"gate"`
-	Wait       string              `json:"wait"`
-	Label      string              `json:"label"`
-	Priorities string              `json:"priorities"`
-	Repos      []string            `json:"repos"`
-	Prompt     string              `json:"prompt"`
-	Agents     []queueAgentFile    `json:"agents"`
-	Effort     queueEffortFile     `json:"effort"`
-	State      string              `json:"state"`
-	Fix        *queueFixFile       `json:"fix"`
-	Decisions  string              `json:"decisions"`
-	Lanes      *queueLanesFile     `json:"lanes"`
-	Serialize  *queueSerializeFile `json:"serialize"`
-	Cap        *queueCapFile       `json:"cap"`
-	Heartbeat  string              `json:"heartbeat"`
-	Disk       *queueDiskFile      `json:"disk"`
-	Census     string              `json:"census"`
-	Slots      *queueSlotsFile     `json:"slots"`
+	Max        *int                 `json:"max"`
+	PerRepo    *int                 `json:"per_repo"`
+	Hold       queueHolds           `json:"hold"`
+	Gate       []string             `json:"gate"`
+	Wait       string               `json:"wait"`
+	Label      string               `json:"label"`
+	Priorities string               `json:"priorities"`
+	Repos      []string             `json:"repos"`
+	Prompt     string               `json:"prompt"`
+	Agents     []queueAgentFile     `json:"agents"`
+	Effort     queueEffortFile      `json:"effort"`
+	State      string               `json:"state"`
+	Fix        *queueFixFile        `json:"fix"`
+	Decisions  string               `json:"decisions"`
+	Lanes      *queueLanesFile      `json:"lanes"`
+	Serialize  *queueSerializeFile  `json:"serialize"`
+	Cap        *queueCapFile        `json:"cap"`
+	Heartbeat  string               `json:"heartbeat"`
+	Disk       *queueDiskFile       `json:"disk"`
+	Census     string               `json:"census"`
+	Slots      *queueSlotsFile      `json:"slots"`
+	SessionCap *queueSessionCapFile `json:"sessionCap"`
 }
 
 func loadQueueConfig(path string) (queueConfig, error) {
@@ -177,7 +181,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -285,6 +289,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		return queueConfig{}, err
 	}
 	cfg.Slots, err = normalizeSlots(f.Slots)
+	if err != nil {
+		return queueConfig{}, err
+	}
+	cfg.SessionCap, err = normalizeSessionCap(f.SessionCap)
 	if err != nil {
 		return queueConfig{}, err
 	}
@@ -563,4 +571,65 @@ func expand(s string, vars map[string]string) string {
 		}
 		s = rest[j+1:]
 	}
+}
+
+const (
+	// defaultSessionCapLimit is the context size, in tokens, at which the
+	// queue ends a run (the fleet's cap for every session).
+	defaultSessionCapLimit = 300000
+	// defaultSessionCapInterval is how often the queue reads the transcript.
+	defaultSessionCapInterval = 30 * time.Second
+)
+
+// queueSessionCap ends an agent run whose context grows past Limit. Nil means
+// the queue never ends a run for its size.
+type queueSessionCap struct {
+	Limit int
+	// Projects is the directory where Claude Code keeps one folder of
+	// transcripts per working directory.
+	Projects string
+	Interval time.Duration
+	// Notify is the command that tells the shadow. {repo}, {number},
+	// {context} and {reason} are replaced.
+	Notify []string
+}
+
+// queueSessionCapFile is the JSON shape of sessionCap, before defaults.
+type queueSessionCapFile struct {
+	Limit    *int     `json:"limit"`
+	Projects string   `json:"projects"`
+	Interval string   `json:"interval"`
+	Notify   []string `json:"notify"`
+}
+
+func normalizeSessionCap(raw *queueSessionCapFile) (*queueSessionCap, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	c := &queueSessionCap{Limit: defaultSessionCapLimit, Interval: defaultSessionCapInterval, Notify: raw.Notify}
+	if raw.Limit != nil {
+		if *raw.Limit < 1 {
+			return nil, fmt.Errorf("queue config: sessionCap.limit is %d\nfix: set limit to a number of tokens, such as 300000, or omit it", *raw.Limit)
+		}
+		c.Limit = *raw.Limit
+	}
+	if s := strings.TrimSpace(raw.Interval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("queue config: sessionCap.interval %q is not a duration\nfix: use a Go duration such as 30s", raw.Interval)
+		}
+		c.Interval = d
+	}
+	c.Projects = strings.TrimSpace(raw.Projects)
+	if c.Projects == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("queue config: sessionCap.projects is not set and the home directory is unknown: %w\nfix: set sessionCap.projects to Claude Code's projects directory", err)
+		}
+		c.Projects = filepath.Join(home, ".claude", "projects")
+	}
+	if len(c.Notify) > 0 && strings.TrimSpace(c.Notify[0]) == "" {
+		return nil, fmt.Errorf("queue config: sessionCap.notify has an empty command\nfix: set sessionCap.notify to an argument list, or omit it")
+	}
+	return c, nil
 }

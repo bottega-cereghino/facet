@@ -20,11 +20,12 @@ const (
 // Decisions the report counts. The others (start, skip, fix_start, held,
 // released) are spelled where they are written.
 const (
-	decisionExitOK   = "exit_ok"
-	decisionExitFail = "exit_fail"
-	decisionLanded   = "landed"
-	decisionBlocked  = "blocked"
-	decisionError    = "error"
+	decisionExitOK     = "exit_ok"
+	decisionExitFail   = "exit_fail"
+	decisionSessionCap = "session_cap"
+	decisionLanded     = "landed"
+	decisionBlocked    = "blocked"
+	decisionError      = "error"
 )
 
 // queueDecision is one JSONL record written to the shared dispatch decision log.
