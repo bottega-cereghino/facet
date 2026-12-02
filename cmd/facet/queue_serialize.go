@@ -225,7 +225,9 @@ func (r *queueRunner) canLeadSerialize(iss queuedIssue, pr ghx.OpenPR) bool {
 	if pr.IsDraft || strings.EqualFold(pr.MergeStateStatus, "DRAFT") {
 		return false
 	}
-	if r.cfg.Fix != nil && r.cfg.Fix.BlockLabel != "" && hasLabelFold(iss.Issue.LabelNames(), r.cfg.Fix.BlockLabel) {
+	// The started record's labels date from the start. This round's reading
+	// of the issue says whether a person blocked, unlabelled or closed it.
+	if r.touchStop(iss) != "" {
 		return false
 	}
 	if r.state == nil {
