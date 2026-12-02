@@ -6,6 +6,18 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.25.0](https://github.com/bottega-cereghino/facet/compare/v0.24.0...v0.25.0) (2026-12-02)
+
+
+### Added
+
+* **queue:** one lane per model instead of model labels ([#627](https://github.com/bottega-cereghino/facet/issues/627)) ([e544d01](https://github.com/bottega-cereghino/facet/commit/e544d014bede09fe1fd8969c89e195ee78bb31cb))
+
+
+### Fixed
+
+* **queue:** wait for the notification in the five-refusals test ([#628](https://github.com/bottega-cereghino/facet/issues/628)) ([ed28904](https://github.com/bottega-cereghino/facet/commit/ed28904441ebfbf9f8e0f437c8fb5c1954a3e2d0))
+
 ## [0.24.0](https://github.com/bottega-cereghino/facet/compare/v0.23.0...v0.24.0) (2026-12-02)
 
 
