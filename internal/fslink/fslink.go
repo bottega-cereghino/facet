@@ -16,7 +16,7 @@ import (
 type ErrNotALink struct{ Path string }
 
 func (e *ErrNotALink) Error() string {
-	return fmt.Sprintf("%s is not a link; refusing to delete", e.Path)
+	return fmt.Sprintf("%s is not a link; refusing to delete\nfix: move or delete %s yourself, then re-run", e.Path, e.Path)
 }
 
 // Remove deletes the link at path, never the directory it points at. It refuses

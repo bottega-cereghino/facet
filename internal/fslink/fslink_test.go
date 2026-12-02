@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,6 +80,9 @@ func TestRemoveRefusesPlainDirectory(t *testing.T) {
 	var notLink *ErrNotALink
 	if !errors.As(err, &notLink) {
 		t.Fatalf("Remove(plain dir) = %v; want ErrNotALink", err)
+	}
+	if !strings.Contains(err.Error(), "fix:") {
+		t.Errorf("ErrNotALink must print a fix, got: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "f")); err != nil {
 		t.Fatalf("!!! Remove touched a plain directory: %v", err)
