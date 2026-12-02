@@ -627,16 +627,21 @@ func TestParsePriorities(t *testing.T) {
 	}
 }
 
-func TestQueueOrdersTheHighestProjectFirst(t *testing.T) {
+func TestQueueTakesEveryP1ThenGoesProjectByProject(t *testing.T) {
 	projects := []string{"Widgets", "other"}
 	issues := []queuedIssue{
 		{Repo: "acme/other", Issue: labelled(9, "2020-01-01T00:00:00Z", "urgent", "next", "p1")},
 		{Repo: "acme/widgets", Issue: labelled(2, "2026-06-01T00:00:00Z", "plain", "next")},
 		{Repo: "acme/bells", Issue: labelled(1, "2019-01-01T00:00:00Z", "old", "next", "p1")},
 		{Repo: "acme/widgets", Issue: labelled(3, "2026-01-01T00:00:00Z", "top", "next", "p1")},
+		{Repo: "acme/widgets", Issue: labelled(4, "2026-07-01T00:00:00Z", "later", "next", "p3")},
+		{Repo: "acme/widgets", Issue: labelled(5, "2026-08-01T00:00:00Z", "mid", "next", "p2")},
+		{Repo: "acme/other", Issue: labelled(6, "2020-01-01T00:00:00Z", "other mid", "next", "p2")},
 	}
 	if got, want := keys(orderQueued(issues, projects)), []string{
-		"acme/widgets#3", "acme/widgets#2", "acme/other#9", "acme/bells#1",
+		"acme/widgets#3", "acme/other#9", "acme/bells#1",
+		"acme/widgets#5", "acme/widgets#4", "acme/widgets#2",
+		"acme/other#6",
 	}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("order = %v, want %v", got, want)
 	}
@@ -675,15 +680,19 @@ func TestQueueTakesTheOldestIssueFirst(t *testing.T) {
 
 func TestQueueGivesAFreeSlotToTheNextProjectDown(t *testing.T) {
 	for _, tc := range []struct {
-		max  int
-		want string
+		max   int
+		label string
+		want  string
 	}{
-		// One slot: the higher project, though the lower issue is older and p1.
-		{1, "1"},
+		// One slot: the higher project, though the lower issue is older.
+		{1, "p2", "1"},
+		// One slot: a p1 in a lower project goes before the higher project's
+		// issue that is not p1.
+		{1, "p1", "2"},
 		// A second slot the higher project cannot fill goes down. Both agents
 		// run at once, so the order they write in is not the start order:
 		// the max 1 case and the dry-run test hold the order.
-		{2, "1,2"},
+		{2, "p2", "1,2"},
 	} {
 		dir := t.TempDir()
 		out := filepath.Join(dir, "out")
@@ -697,7 +706,7 @@ func TestQueueGivesAFreeSlotToTheNextProjectDown(t *testing.T) {
 				case "acme/widgets":
 					return []ghx.Issue{labelled(1, "2026-06-01T00:00:00Z", "plain", "next")}, nil
 				case "acme/other":
-					return []ghx.Issue{labelled(2, "2026-01-01T00:00:00Z", "urgent", "next", "p1")}, nil
+					return []ghx.Issue{labelled(2, "2026-01-01T00:00:00Z", "urgent", "next", tc.label)}, nil
 				default:
 					return nil, fmt.Errorf("unexpected repo %s", repo)
 				}
@@ -733,7 +742,7 @@ func TestQueueMovesOnWhenTheHighestProjectHasNoNextIssue(t *testing.T) {
 				}
 				return []ghx.Issue{labelled(1, "2026-06-01T00:00:00Z", "plain", "next")}, nil
 			case "acme/other":
-				return []ghx.Issue{labelled(2, "2020-01-01T00:00:00Z", "urgent", "next", "p1")}, nil
+				return []ghx.Issue{labelled(2, "2020-01-01T00:00:00Z", "older", "next", "p2")}, nil
 			default:
 				return nil, fmt.Errorf("unexpected repo %s", repo)
 			}
