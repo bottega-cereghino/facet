@@ -180,9 +180,13 @@ jobs:
       - run: renovate-config-validator --strict
 
   # The one result. It runs even when a job above fails or is skipped, so one
-  # name says whether a pull request is green. A skipped job passes here: macos
-  # skips on drafts on purpose, and the ruleset still requires macos by name.
-  # Add every new blocking job to `needs`; a warning-only job stays out.
+  # name says whether a pull request is green. It fails closed: each needed job
+  # must be `success`. The one allowed `skipped` is macos on a draft pull
+  # request or one not targeting main, the cases its own `if:` skips on purpose.
+  # Any other result (failure, cancelled, skipped, or one never given a runner)
+  # is red. The ruleset also requires macos by name.
+  # Add every new blocking job to `needs` and to the check below; a
+  # warning-only job stays out.
   ci:
     name: ci
     if: always()
@@ -190,11 +194,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fail if any job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - name: Fail unless every needed job succeeded
         env:
+          LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE: ${{ github.event.pull_request.base.ref }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "A job failed or was cancelled: $NEEDS"
-          exit 1
-      - run: echo "Every job passed or was skipped."
+          macos_may_skip=false
+          if [ "$EVENT" = pull_request ] && { [ "$DRAFT" = true ] || [ "$BASE" != main ]; }; then
+            macos_may_skip=true
+          fi
+          ok=true
+          [ "$LINUX" = success ] || ok=false
+          if [ "$MACOS" != success ] && ! { [ "$MACOS" = skipped ] && [ "$macos_may_skip" = true ]; }; then
+            ok=false
+          fi
+          if [ "$ok" != true ]; then
+            echo "A needed job did not succeed: $NEEDS"
+            exit 1
+          fi
+          echo "Every needed job succeeded (or macos was skipped on purpose)."
