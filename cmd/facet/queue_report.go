@@ -183,12 +183,7 @@ func buildQueueReport(cfg queueConfig, now time.Time, since time.Duration) (queu
 		if err != nil {
 			return rep, err
 		}
-		for k, rec := range st.Fixes {
-			if rec != nil && rec.Blocked {
-				rep.BlockedNow = append(rep.BlockedNow, k)
-			}
-		}
-		sort.Strings(rep.BlockedNow)
+		rep.BlockedNow = blockedNowFromState(st)
 	}
 	if cfg.Census != "" {
 		c, err := buildCensusReport(cfg.Census, now)
@@ -198,6 +193,53 @@ func buildQueueReport(cfg queueConfig, now time.Time, since time.Duration) (queu
 		rep.Census = &c
 	}
 	return rep, nil
+}
+
+func blockedNowFromState(st *queueState) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(k string) {
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for k, rec := range st.Fixes {
+		if rec != nil && rec.Blocked {
+			add(k)
+		}
+	}
+	for k, rec := range st.NoPR {
+		if rec != nil && (rec.Blocked || rec.Unlabeled) {
+			add(k)
+		}
+	}
+	for k, blocked := range st.Failed {
+		if blocked {
+			add(k)
+		}
+	}
+	prToIssue := map[string]string{}
+	for k, s := range st.Started {
+		if s.PR != 0 {
+			prToIssue[landKey(s.Repo, s.PR)] = k
+		}
+	}
+	for mk, h := range st.Merges {
+		if h == nil || !h.Stopped {
+			continue
+		}
+		switch {
+		case h.Issue != "":
+			add(h.Issue)
+		case prToIssue[mk] != "":
+			add(prToIssue[mk])
+		default:
+			add(mk)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // buildCensusReport reads census.jsonl. Each row stands for the time until the
