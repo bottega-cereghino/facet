@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -703,8 +704,36 @@ func (r *queueRunner) openPRForErr(iss queuedIssue) (ghx.OpenPR, bool, error) {
 	if err != nil {
 		return ghx.OpenPR{}, false, err
 	}
-	pr, ok := branchPR(iss, prs)
-	return pr, ok, nil
+	if pr, ok := branchPR(iss, prs); ok {
+		return pr, true, nil
+	}
+	return r.bundlePR(iss, prs)
+}
+
+// bundlePR is the queue's open pull request whose description closes iss.
+// A bundle's other issues have no branch of their own: the first issue's
+// pull request closes them all. A person's pull request does not count.
+func (r *queueRunner) bundlePR(iss queuedIssue, prs []ghx.OpenPR) (ghx.OpenPR, bool, error) {
+	re := closesIssue(iss.Issue.Number)
+	for _, pr := range prs {
+		if !re.MatchString(pr.Body) {
+			continue
+		}
+		why, err := r.ownershipFailure(pr)
+		if err != nil {
+			return ghx.OpenPR{}, false, err
+		}
+		if why == "" {
+			return pr, true, nil
+		}
+	}
+	return ghx.OpenPR{}, false, nil
+}
+
+// closesIssue matches a closing keyword followed by #n and not by a longer
+// number.
+func closesIssue(n int) *regexp.Regexp {
+	return regexp.MustCompile(`(?im)(?:^|[^a-z])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#` + strconv.Itoa(n) + `(?:[^0-9]|$)`)
 }
 
 func (r *queueRunner) projectOrder() ([]string, error) {
@@ -1022,6 +1051,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
 	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 	defer r.clearActive(run)
+	defer r.forgetRunListings(run)
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive(run, pid)
 	})
@@ -1223,6 +1253,15 @@ func (r *queueRunner) forgetListing(repo string) {
 	r.mu.Lock()
 	delete(r.prCache, repo)
 	r.mu.Unlock()
+}
+
+// forgetRunListings drops the cached listing of every repository in run
+// when its run ends. The run may have opened a pull request, and a retry
+// sooner than prListTTL would not see it in an older listing.
+func (r *queueRunner) forgetRunListings(run []queuedIssue) {
+	for _, iss := range run {
+		r.forgetListing(iss.Repo)
+	}
 }
 
 // prFiles returns pull request number's changed files, cached with got so

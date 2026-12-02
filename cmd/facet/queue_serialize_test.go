@@ -548,3 +548,61 @@ func TestQueueSerializesNestedLockfile(t *testing.T) {
 		t.Fatalf("expected nested lockfile wait:\n%s", buf.String())
 	}
 }
+
+// An older pull request whose issue a person blocked, unlabelled or closed
+// this round must not hold a younger one: the started record's labels are
+// from the start, not from now.
+func TestQueueSerializeSkipsOlderPRWhoseIssueChangedThisRound(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		issue ghx.Issue
+	}{
+		{"blocked", ghx.Issue{State: "OPEN", Labels: []ghx.Label{{Name: "next"}, {Name: "blocked"}}}},
+		{"unlabelled", ghx.Issue{State: "OPEN"}},
+		{"closed", ghx.Issue{State: "CLOSED", Labels: []ghx.Label{{Name: "next"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+			cfg.Serialize = &queueSerialize{Paths: []string{"package-lock.json"}}
+			seedState(t, cfg.State, []int{1, 2}, nil)
+
+			pr11 := landPR(11, "feature/1-bell", "CLEAN")
+			pr11.CreatedAt = recentRFC3339(2 * time.Hour)
+			pr12 := landPR(12, "feature/2-horn", "CLEAN")
+			pr12.CreatedAt = recentRFC3339(time.Hour)
+
+			var merged12 atomic.Bool
+			land := &landCalls{
+				merge: func(n int) error {
+					if n == 12 {
+						merged12.Store(true)
+					}
+					return nil
+				},
+				files: func(string, int) ([]string, error) {
+					return []string{"web/package-lock.json"}, nil
+				},
+			}
+			prs := func(string) ([]ghx.OpenPR, error) {
+				if merged12.Load() {
+					return []ghx.OpenPR{pr11}, nil
+				}
+				return []ghx.OpenPR{pr11, pr12}, nil
+			}
+			issue := func(_ string, n int) (*ghx.Issue, error) {
+				if n == 1 {
+					i := tc.issue
+					i.Number = n
+					return &i, nil
+				}
+				return &ghx.Issue{Number: n, State: "OPEN", Labels: []ghx.Label{{Name: "next"}}}, nil
+			}
+			s := startQueue(t, cfg, land.env(queueEnv{list: noIssues, prs: prs, issue: issue}))
+			waitFor(t, "younger PR #12 merged", func() bool { return merged12.Load() })
+			s.stop(t)
+			if strings.Contains(s.buf.String(), "waits for #11") {
+				t.Fatalf("younger PR waited for #11 whose issue is %s:\n%s", tc.name, s.buf.String())
+			}
+		})
+	}
+}
