@@ -45,7 +45,7 @@ func superWithSubmodule(t *testing.T, worktree bool) (ws, clone string) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: worktree}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: worktree}); err != nil {
 		t.Fatal(err)
 	}
 	clone = filepath.Join(ws, "super")
@@ -112,7 +112,7 @@ func TestReapIgnoresAnUninitialisedSubmodule(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "super", "sub")); err != nil {

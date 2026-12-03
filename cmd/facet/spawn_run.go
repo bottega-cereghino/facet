@@ -147,18 +147,18 @@ func runSpawn(o spawnOpts) error {
 	}
 	rep.Created("%s: %s", scope.ScopeFile, scope.Join(scopeRefs))
 
-	if err := workspace.Sync(roots, ws, git, rep, workspace.SyncOptions{Source: sourceFor(true, rep), Worktrees: !o.NoWorktree, NoHardlinks: o.NoHardlinks}); err != nil {
-		return err
-	}
-
-	// Sync warns about a clone that failed and carries on, so the set on disk
-	// is checked here: a workspace missing a clone must never be announced as
-	// ready (facet#170). Without the home clone there is nothing to work in.
-	homeDir := route.Repos[homeKey].Dir
-	missing, err := missingClones(ws)
+	syncRes, err := workspace.Sync(roots, ws, git, rep, workspace.SyncOptions{Source: sourceFor(true, rep), Worktrees: !o.NoWorktree, NoHardlinks: o.NoHardlinks})
 	if err != nil {
 		return err
 	}
+
+	// Sync warns about a clone that failed and carries on, and keeps a clone
+	// whose final checkout failed because it still holds fetched objects. Using
+	// Sync's own failure list guarantees a workspace with a failed clone is
+	// never announced as ready (facet#170, #604). Without the home clone there
+	// is nothing to work in.
+	homeDir := route.Repos[homeKey].Dir
+	missing := syncRes.FailedClones
 	for _, name := range missing {
 		if name == homeDir {
 			return fmt.Errorf("the home clone %s could not be cloned (see the warning above)\n"+
@@ -277,22 +277,6 @@ func staleNote(f knowledge.Fragment, now time.Time) string {
 	default:
 		return "  (STALE -- reviewed " + f.Meta.LastReviewed + ")"
 	}
-}
-
-// missingClones names the clones the workspace's manifest declares that are
-// not a repository on disk, sorted.
-func missingClones(ws string) ([]string, error) {
-	_, entries, err := workspace.List(roots, ws, git)
-	if err != nil {
-		return nil, err
-	}
-	var missing []string
-	for _, e := range entries {
-		if e.Kind == "clone" && e.Status != "ok" {
-			missing = append(missing, e.Name)
-		}
-	}
-	return missing, nil
 }
 
 // checkoutIssueBranch fetches the branch explicitly, because the mirror may have

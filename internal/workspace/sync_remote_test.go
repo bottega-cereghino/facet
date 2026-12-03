@@ -26,7 +26,7 @@ func TestGrillSyncRemoteOnAWorktreeCloneWritesTheCheckoutConfig(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !isGitFile(t, filepath.Join(ws, "repo")) {
@@ -57,7 +57,7 @@ func TestGrillSyncRemoteOnAPlainDirWritesTheEnclosingRepository(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	_ = Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
+	_, _ = Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
 	if url, err := (gitx.Git{}).Run(roots.Workspaces, nil, "config", "--get", "remote.upstream.url"); err == nil {
 		t.Errorf("sync added remote upstream=%s to the enclosing repository %s", url, roots.Workspaces)
 	}
@@ -66,7 +66,7 @@ func TestGrillSyncRemoteOnAPlainDirWritesTheEnclosingRepository(t *testing.T) {
 func TestSyncSkipsAnExtraRemoteOnAWorktreeClone(t *testing.T) {
 	t.Parallel()
 	roots, ws, origin, checkout := worktreeSetup(t)
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
 		t.Fatal(err)
 	}
 	m := &manifest.Manifest{
@@ -78,7 +78,7 @@ func TestSyncSkipsAnExtraRemoteOnAWorktreeClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := Sync(roots, ws, gitx.Git{}, Reporter{W: &buf}, SyncOptions{Worktrees: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, Reporter{W: &buf}, SyncOptions{Worktrees: true}); err != nil {
 		t.Fatal(err)
 	}
 	want := "remote upstream on repo skipped: a worktree shares its checkout's git config, so the remote would be added there"
@@ -110,7 +110,7 @@ func TestSyncSkipsACloneFolderThatIsNotItsOwnRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := Sync(roots, ws, gitx.Git{}, Reporter{W: &buf}, SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, Reporter{W: &buf}, SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "notes exists but is not the top level of its own repository") {

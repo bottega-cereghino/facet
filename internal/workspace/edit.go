@@ -44,7 +44,7 @@ func New(roots config.Roots, git gitx.Runner, rep Reporter, opt NewOptions, sync
 	if err := m.Write(ws); err != nil {
 		return "", err
 	}
-	if err := Sync(roots, ws, git, rep, syncOpt); err != nil {
+	if _, err := Sync(roots, ws, git, rep, syncOpt); err != nil {
 		return ws, err
 	}
 	return ws, nil
@@ -77,7 +77,8 @@ func AddClone(roots config.Roots, ws string, git gitx.Runner, rep Reporter,
 	if err := m.Write(ws); err != nil {
 		return err
 	}
-	return Sync(roots, ws, git, rep, syncOpt)
+	_, err = Sync(roots, ws, git, rep, syncOpt)
+	return err
 }
 
 // AddLink records a symlink into a shared project under ProjectsRoot, then syncs.
@@ -113,7 +114,8 @@ func AddLink(roots config.Roots, ws string, git gitx.Runner, rep Reporter,
 			syncOpt.Bootstrap = true // we know where it lives; fetch it
 		}
 	}
-	return Sync(roots, ws, git, rep, syncOpt)
+	_, err = Sync(roots, ws, git, rep, syncOpt)
+	return err
 }
 
 // RemoveResult says what Remove did, so the caller can warn appropriately.

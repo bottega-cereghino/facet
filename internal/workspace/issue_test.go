@@ -100,7 +100,7 @@ func issueWorkspace(t *testing.T) (ws string, clone string) {
 		t.Fatal(err)
 	}
 	roots := testRoots(root)
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return ws, filepath.Join(ws, "repo")
@@ -160,7 +160,7 @@ func issueWorkspaceNoDefaultBranch(t *testing.T) (ws string, clone string) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(testRoots(root), ws, g, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(testRoots(root), ws, g, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return ws, filepath.Join(ws, "repo")
@@ -1724,7 +1724,7 @@ func TestReapHoldsAnUntrackedFileTheConfigHides(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(ws, "repo")
