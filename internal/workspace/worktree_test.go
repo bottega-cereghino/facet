@@ -219,7 +219,7 @@ func TestRemoveWorktreeRemovesALockedOne(t *testing.T) {
 func TestRemoveWorktreeKeepsALockedOneWithoutForce(t *testing.T) {
 	t.Parallel()
 	roots, ws, _, checkout := worktreeSetup(t)
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(ws, "repo")
