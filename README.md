@@ -952,6 +952,21 @@ decision line.
 `TestQueueDiskDryRunPrintsTheRefusalAndTheStarts` and
 `TestQueueDiskCountsIssueWorkspacesOnly` hold this.
 
+When an agent or fix run ends (any outcome), the queue drops rebuildable,
+git-ignored build output inside that run's workspace (`target/` beside
+`Cargo.toml`, `node_modules/` beside `package.json`, `.venv*` with `pyvenv.cfg`
+beside a Python manifest, and `dist/` or `build/` beside a `package.json` with
+a `"build"` script) as long as git ignores the folder, tracks nothing in it,
+the folder holds no repository, and no process uses the workspace. Source,
+git, and untracked non-build files stay; the queue logs how much was freed per
+run, and a later fix or rebase run rebuilds what it needs.
+
+`TestCleanBuildOutputPerStack`, `TestCleanBuildOutputSafetyGuards`,
+`TestCleanBuildOutputSkipsWhenWorkspaceInUse`,
+`TestQueueDropsBuildOutputAfterRunEnds`,
+`TestQueueDropsBuildOutputAfterFixRunEnds` and
+`TestQueueSkipsBuildCleanupWhenWorkspaceInUse` hold this.
+
 ### The queue fixes its own red pull requests first
 
 With a `fix` block, each tick looks at the queue's own pull requests before

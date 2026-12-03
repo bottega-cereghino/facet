@@ -18,6 +18,7 @@ import (
 
 	"github.com/bottega-cereghino/facet/internal/claudex"
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/workspace"
 )
 
 // queueEnv is the seams the loop needs. list and spawn are the only fakes a
@@ -41,7 +42,10 @@ type queueEnv struct {
 	// reap removes the issue workspace after a queue pull request merges.
 	// mergedHead is the head commit the pull request had when it merged.
 	// Nil leaves reaping to the operator.
-	reap       func(repo string, number int, mergedHead string) error
+	reap func(repo string, number int, mergedHead string) error
+	// cleanBuild drops rebuildable, git-ignored build output from a workspace
+	// when its agent or fix run ends. Nil skips post-run cleanup.
+	cleanBuild func(ws string) (workspace.BuildCleanResult, error)
 	behindBase func(repo, base, head string) (bool, error)
 	prFiles    func(repo string, number int) ([]string, error)
 	// compareFiles is the net diff from base to head, one entry per file.
@@ -97,6 +101,7 @@ func realQueueEnv() queueEnv {
 		mergeMethod:    ghx.CLI{}.MergeMethod,
 		mergePR:        ghx.CLI{}.MergePR,
 		reap:           reapQueueWorkspace,
+		cleanBuild:     cleanQueueWorkspaceBuild,
 		behindBase:     ghx.CLI{}.HeadBehindBase,
 		prFiles:        ghx.CLI{}.PRFiles,
 		compareFiles:   ghx.CLI{}.CompareFiles,
@@ -1120,6 +1125,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	startedAt := r.env.now()
 	defer r.clearActive(run)
 	defer r.forgetRunListings(run)
+	defer r.cleanBuildOutput(ws, iss.key())
 	runCtx, stopRun := context.WithCancel(ctx)
 	capped := make(chan int, 1)
 	tdir := ""
