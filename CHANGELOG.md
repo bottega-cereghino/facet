@@ -6,6 +6,20 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.26.0](https://github.com/bottega-cereghino/facet/compare/v0.25.0...v0.26.0) (2026-12-02)
+
+
+### Added
+
+* **queue:** end a headless run past the session cap with a handover ([#625](https://github.com/bottega-cereghino/facet/issues/625)) ([30d8f9a](https://github.com/bottega-cereghino/facet/commit/30d8f9a0b69c53bb07080795572e7db309926345))
+
+
+### Fixed
+
+* **queue:** stay up under a hold while runs go, and give runs no pager ([#634](https://github.com/bottega-cereghino/facet/issues/634)) ([de59cf2](https://github.com/bottega-cereghino/facet/commit/de59cf2a0729dd2637cb94fb56e8d59ac5cba9d9))
+* **queue:** tidy up open-PR log, exit 75 ledger, pid lock, report and README ([#632](https://github.com/bottega-cereghino/facet/issues/632)) ([ebe6d1f](https://github.com/bottega-cereghino/facet/commit/ebe6d1f9dcbb63e91dd15020272e9e32c44454ae))
+* **reap:** a locked worktree holds, and an interrupted delete is finished by the next sweep ([#624](https://github.com/bottega-cereghino/facet/issues/624)) ([04ebefd](https://github.com/bottega-cereghino/facet/commit/04ebefdf1d06a4829c9787b771229a6261867707))
+
 ## [0.25.0](https://github.com/bottega-cereghino/facet/compare/v0.24.0...v0.25.0) (2026-12-02)
 
 
