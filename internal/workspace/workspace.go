@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -123,31 +124,33 @@ func syncLocked(roots config.Roots, ws string, git gitx.Runner, rep Reporter, op
 	}
 	rep.Header("Syncing %s (%s)", m.Name, ws)
 
+	var errs []error
 	dirty := false
 	for _, name := range sortedKeys(m.Links) {
 		changed, err := syncLink(roots, ws, m, name, git, rep, opt)
-		if err != nil {
-			return err
-		}
 		dirty = dirty || changed
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for _, name := range sortedKeys(m.Clones) {
 		if err := syncClone(roots, ws, m, name, git, rep, opt); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	if opt.Prune {
 		if err := prune(ws, m, rep); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	if dirty {
 		if err := m.Write(ws); err != nil {
-			return err
+			errs = append(errs, err)
+		} else {
+			rep.Note("captured origin(s) into manifest")
 		}
-		rep.Note("captured origin(s) into manifest")
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func syncLink(roots config.Roots, ws string, m *manifest.Manifest, name string, git gitx.Runner, rep Reporter, opt SyncOptions) (dirty bool, err error) {

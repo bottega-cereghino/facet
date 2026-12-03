@@ -1,11 +1,16 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/bottega-cereghino/facet/internal/config"
+	"github.com/bottega-cereghino/facet/internal/fslink"
 	"github.com/bottega-cereghino/facet/internal/gitx"
+	"github.com/bottega-cereghino/facet/internal/lockfile"
 	"github.com/bottega-cereghino/facet/internal/manifest"
 )
 
@@ -156,5 +161,192 @@ func TestReapHoldsARealDirectoryAtALinkName(t *testing.T) {
 	}
 	if !hasBlocker(st, "app") {
 		t.Errorf("reap would delete app/notes.txt, a real directory where a link was declared: %v", st.Blockers())
+	}
+}
+
+// AddClone, AddLink, and Remove must serialise manifest rewrites with
+// .facet-sync.lock so a concurrent sync cannot overwrite their edits.
+func TestAddAndRemoveWaitForSyncLock(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, roots config.Roots, ws, origin string)
+		op    func(roots config.Roots, ws, origin string) error
+		check func(t *testing.T, m *manifest.Manifest)
+	}{
+		{
+			name: "AddClone",
+			setup: func(t *testing.T, _ config.Roots, ws, _ string) {
+				if err := (&manifest.Manifest{Name: "w"}).Write(ws); err != nil {
+					t.Fatal(err)
+				}
+			},
+			op: func(roots config.Roots, ws, origin string) error {
+				return AddClone(roots, ws, gitx.Git{}, quiet(), "app", origin, nil, nil, false, SyncOptions{})
+			},
+			check: func(t *testing.T, m *manifest.Manifest) {
+				if _, ok := m.Clones["app"]; !ok {
+					t.Error("AddClone entry missing")
+				}
+			},
+		},
+		{
+			name: "AddLink",
+			setup: func(t *testing.T, roots config.Roots, ws, _ string) {
+				if err := os.MkdirAll(filepath.Join(roots.Projects, "proj"), 0o777); err != nil {
+					t.Fatal(err)
+				}
+				if err := (&manifest.Manifest{Name: "w"}).Write(ws); err != nil {
+					t.Fatal(err)
+				}
+			},
+			op: func(roots config.Roots, ws, _ string) error {
+				return AddLink(roots, ws, gitx.Git{}, quiet(), "p", "proj", "", false, SyncOptions{})
+			},
+			check: func(t *testing.T, m *manifest.Manifest) {
+				if _, ok := m.Links["p"]; !ok {
+					t.Error("AddLink entry missing")
+				}
+			},
+		},
+		{
+			name: "Remove",
+			setup: func(t *testing.T, _ config.Roots, ws, origin string) {
+				m := &manifest.Manifest{Name: "w", Clones: map[string]string{"app": origin}}
+				if err := m.Write(ws); err != nil {
+					t.Fatal(err)
+				}
+			},
+			op: func(_ config.Roots, ws, _ string) error {
+				_, err := Remove(ws, "app")
+				return err
+			},
+			check: func(t *testing.T, m *manifest.Manifest) {
+				if _, ok := m.Clones["app"]; ok {
+					t.Error("Remove entry survived")
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			roots, ws, origin := setup(t)
+			tc.setup(t, roots, ws, origin)
+
+			lockPath := filepath.Join(ws, syncLockName)
+			locked := make(chan struct{})
+			release := make(chan struct{})
+			lockDone := make(chan error, 1)
+			go func() {
+				lockDone <- lockfile.With(lockPath, lockfile.Options{Poll: 10 * time.Millisecond}, func() error {
+					// Read before releasing, as a running Sync does at start,
+					// then write back before releasing: any unlocked edit in
+					// between is undone.
+					m, err := manifest.Read(ws)
+					if err != nil {
+						return err
+					}
+					close(locked)
+					<-release
+					m.Origins["captured"] = "https://example.com/captured.git"
+					return m.Write(ws)
+				})
+			}()
+			<-locked
+
+			opDone := make(chan error, 1)
+			go func() {
+				opDone <- tc.op(roots, ws, origin)
+			}()
+
+			select {
+			case err := <-opDone:
+				close(release)
+				<-lockDone
+				t.Fatalf("%s returned while .facet-sync.lock was held (err=%v)", tc.name, err)
+			case <-time.After(150 * time.Millisecond):
+			}
+
+			close(release)
+			if err := <-lockDone; err != nil {
+				t.Fatalf("lock holder: %v", err)
+			}
+			if err := <-opDone; err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			m, err := manifest.Read(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.Origins["captured"] != "https://example.com/captured.git" {
+				t.Errorf("%s overwrote the lock holder's manifest update: origins=%v", tc.name, m.Origins)
+			}
+			tc.check(t, m)
+		})
+	}
+}
+
+// One bad link (a plain directory where a link is declared) must not abort the
+// workspace before its clones are synced.
+func TestSyncContinuesToClonesAfterBadLink(t *testing.T) {
+	t.Parallel()
+	roots, ws, origin := setup(t)
+	if err := os.MkdirAll(filepath.Join(roots.Projects, "proj"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	// Plain directory at link name "bad" causes fslink.Remove to fail with ErrNotALink.
+	if err := os.MkdirAll(filepath.Join(ws, "bad"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	m := &manifest.Manifest{
+		Name:   "w",
+		Links:  map[string]string{"bad": "proj"},
+		Clones: map[string]string{"app": origin},
+	}
+	if err := m.Write(ws); err != nil {
+		t.Fatal(err)
+	}
+
+	err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
+	var notLink *fslink.ErrNotALink
+	if !errors.As(err, &notLink) {
+		t.Fatalf("Sync = %v; want ErrNotALink", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(ws, "app", "README")); statErr != nil {
+		t.Errorf("clone was not created after a bad link: %v", statErr)
+	}
+}
+
+// New must refuse names that escape the workspaces root or use the iss-*
+// prefix that restore skips, and must never leave an empty directory behind
+// when manifest validation refuses.
+func TestNewRefusesInvalidNamesAndLeavesNoEmptyDir(t *testing.T) {
+	t.Parallel()
+	roots, _, origin := setup(t)
+
+	for _, bad := range []string{"../escape", ".", "..", "a/b", "/abs", "iss-123"} {
+		if ws, err := New(roots, gitx.Git{}, quiet(), NewOptions{Name: bad}, SyncOptions{}); err == nil {
+			t.Errorf("New(%q) succeeded (%s); want refusal", bad, ws)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(roots.Workspaces), "escape")); !os.IsNotExist(err) {
+		t.Errorf("New(../escape) created a directory outside the workspaces root")
+	}
+	if _, err := os.Stat(filepath.Join(roots.Workspaces, "iss-123")); !os.IsNotExist(err) {
+		t.Errorf("New(iss-123) created a directory")
+	}
+
+	// Same name as both clone and link fails manifest.Validate; must leave no empty dir.
+	if _, err := New(roots, gitx.Git{}, quiet(), NewOptions{
+		Name:   "broken",
+		Clones: map[string]string{"app": origin},
+		Links:  map[string]string{"app": "proj"},
+	}, SyncOptions{}); err == nil {
+		t.Fatal("New accepted a manifest with app as both clone and link")
+	}
+	if _, err := os.Stat(filepath.Join(roots.Workspaces, "broken")); !os.IsNotExist(err) {
+		t.Errorf("New left an empty directory behind when refused")
 	}
 }

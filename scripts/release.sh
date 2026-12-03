@@ -99,8 +99,19 @@ echo "v$version: release notes set from CHANGELOG.md"
 tag="v$version"
 root=${FACET_INSTALL_ROOT:-$HOME/.local/lib/facet}
 git fetch --quiet --tags origin
-# The newest tag below the new one, by version order.
-previous=$(git tag --list 'v*' --sort=-v:refname | awk -v t="$tag" 'seen { print; exit } $0 == t { seen = 1 }')
+# The way back is what is installed now, when that is a tag other than the new
+# one. Without an installed binary it is the newest tag below the new one, by
+# version order.
+previous=
+if [ -x "$root/current/facet" ]; then
+  installed=$("$root/current/facet" version 2>/dev/null | awk '$1 == "facet" && $2 ~ /^v[0-9]/ { print $2; exit }')
+  if [ -n "$installed" ] && [ "$installed" != "$tag" ] && git rev-parse --verify --quiet "refs/tags/$installed" >/dev/null; then
+    previous=$installed
+  fi
+fi
+if [ -z "$previous" ]; then
+  previous=$(git tag --list 'v*' --sort=-v:refname | awk -v t="$tag" 'seen { print; exit } $0 == t { seen = 1 }')
+fi
 if [ -z "$previous" ]; then
   echo "no tag below $tag, so there is no way back. fix: tag the release again once an earlier tag exists" >&2
   exit 1

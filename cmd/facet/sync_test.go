@@ -1,11 +1,14 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bottega-cereghino/facet/internal/config"
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/manifest"
 )
 
 // withUnsoundCredential points gh at a logged-out status and stubs the
@@ -48,5 +51,48 @@ func TestRestoreIgnoresTheCredential(t *testing.T) {
 
 	if err := runRestore(false); err != nil {
 		t.Fatalf("restore over an empty root must succeed whatever the credential: %v", err)
+	}
+}
+
+// restore must not stop at the first workspace whose sync errors: remaining
+// workspaces still sync, and the error reports what failed.
+func TestRestoreContinuesPastFailingWorkspace(t *testing.T) {
+	tmp := t.TempDir()
+	wsRoot := filepath.Join(tmp, "workspaces")
+	projRoot := filepath.Join(tmp, "projects")
+	if err := os.MkdirAll(filepath.Join(projRoot, "proj"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(wsRoot, "a-broken")
+	good := filepath.Join(wsRoot, "b-good")
+	for _, d := range []string{broken, good} {
+		if err := os.MkdirAll(d, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Plain dir at link name makes a-broken fail sync with ErrNotALink.
+	if err := os.MkdirAll(filepath.Join(broken, "link"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&manifest.Manifest{Name: "a-broken", Links: map[string]string{"link": "proj"}}).Write(broken); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&manifest.Manifest{Name: "b-good", Links: map[string]string{"link": "proj"}}).Write(good); err != nil {
+		t.Fatal(err)
+	}
+
+	prev := roots
+	roots = config.Roots{Workspaces: wsRoot, Projects: projRoot}
+	t.Cleanup(func() { roots = prev })
+
+	err := runRestore(false)
+	if err == nil {
+		t.Fatal("restore succeeded despite a-broken failing")
+	}
+	if !strings.Contains(err.Error(), "a-broken") {
+		t.Errorf("error %q does not name the failing workspace", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(good, "link")); statErr != nil {
+		t.Errorf("b-good was not synced after a-broken failed: %v", statErr)
 	}
 }

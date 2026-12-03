@@ -163,6 +163,7 @@ func TestReapReapableRefusesForceAndAWorkspace(t *testing.T) {
 		{"--reapable", "facet-test-reapable-free"},
 		{"--reapable", "--path", free},
 		{"--dry-run"},
+		{"--reapable", "--merged-head", "abc123"},
 	} {
 		cmd := newReapCmd()
 		cmd.SetArgs(args)

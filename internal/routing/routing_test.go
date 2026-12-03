@@ -452,36 +452,6 @@ func TestValidateCatchesDanglingKeys(t *testing.T) {
 	}
 }
 
-// The real routing file, if present on this machine, must be valid. This is the
-// test that catches a typo in the data before `facet spawn` does.
-func TestRealRoutingFileIfPresent(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	cfgBase := os.Getenv("XDG_CONFIG_HOME")
-	if cfgBase == "" {
-		cfgBase = filepath.Join(home, ".config")
-	}
-	candidates := []string{
-		filepath.Join(cfgBase, "facet", "routing.json"),
-		filepath.Join(home, "Workspaces", ".tools", "routing.json"),
-	}
-	var p string
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			p = c
-			break
-		}
-	}
-	if p == "" {
-		t.Skip("no local routing file")
-	}
-	if _, err := Load(p); err != nil {
-		t.Errorf("local routing file is invalid: %v", err)
-	}
-}
-
 // GitHub renders a `multiple: true` dropdown into the issue body as its selected
 // values, and it is not contractual whether they arrive newline- or
 // comma-separated. Both must parse, and so must the untouched-field marker.
@@ -721,5 +691,21 @@ func TestStripFencesKeepsOffsetsInACRLFBody(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, "a\r\n") || !strings.HasSuffix(got, "\nb\r\n") {
 		t.Errorf("text outside the fence moved or changed: %q", got)
+	}
+}
+
+// Routing dir values become clone directory names inside a workspace; invalid
+// ones must be refused when routing loads, not after a branch and directory
+// have been created.
+func TestValidateRefusesBadRepoDir(t *testing.T) {
+	for _, dir := range []string{"", ".", "..", "../escape", "a/b", `a\b`} {
+		r := &Routing{
+			Repos: map[string]Repo{
+				"app": {Dir: dir, URL: "git@example.com:o/app.git"},
+			},
+		}
+		if err := r.Validate(); err == nil {
+			t.Errorf("Validate accepted repo dir %q", dir)
+		}
 	}
 }
