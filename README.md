@@ -208,7 +208,7 @@ applied one must not look the same. `--dry-run` prints it and creates nothing.
 
 A GitHub issue has no "in progress" state — it is open or closed. "In progress" is
 an option on the **Status** field of a Projects v2 board, and it belongs to the
-board *item*, not to the issue. So give `.tools/routing.json` a board to drive, and
+board *item*, not to the issue. So give `routing.json` (`~/.config/facet/routing.json`, or `$FACET_ROUTING`) a board to drive, and
 `facet spawn` puts the issue on it and sets the field once the workspace is real:
 
 ```json
@@ -366,6 +366,13 @@ data beside the code), and every worktree of a bare repository, where the
 everyday checkout is a worktree too; `facet reap <path>` still takes either.
 The worktree clones of a workspace go only with their workspace, and `reap`
 refuses one named on its own.
+A worktree that git has locked (`git worktree lock`) is held: `reap`, `--reapable`
+and `--safe` leave it and print the lock's reason. Only `facet reap <path> --force`
+removes it.
+
+A delete renames the workspace to `.facet-reaping-<name>` before it removes
+anything. If the delete stops partway, `--reapable` and `--safe` finish each
+`.facet-reaping-*` directory at the root, and say so.
 
 `facet prune` frees the disk a workspace keeps without deleting it: the
 directories in its clones that one command rebuilds (`node_modules`, `.venv`
@@ -454,6 +461,21 @@ Nothing in the binary names an agent. An issue's labels pick the entry; the
 first match wins; the entry whose label is empty runs when none of the others
 match. Labels match without regard to case.
 
+**Model lanes.** An `agents` entry with a `lane` name and no label is a model
+lane (`{"lane":"gemini","max":3,"command":[...]}`). No issue is labelled by
+model: each pick goes to the first lane, in the order the entries are listed,
+whose room is not `no`, so the lane listed first is kept busy whenever there is
+queued work, and the next one takes what the first has no room for. `max` is
+how many runs one lane may have at once; omitted, only the queue's `max`
+limits it. A lane's room comes from `lanes.command` (below), and a lane the
+answer does not name, or an answer that cannot be read, is open: a missing
+answer is not "no room". A lane closes by itself when the command says `no`
+and opens again when it says `yes`. When every lane is closed or full the queue
+starts nothing and looks again after `wait`; that is no failed try. Model lanes
+replace the empty-label default agent, so the two cannot be set together. An
+agent that still carries a label (`plan-first`, say) is chosen by that label as
+before, and a `lane:` or `model:` label on an issue picks nothing.
+
 A label `lane:NAME` is a preference for the agent that carries it. When `lanes`
 is set, the queue runs `lanes.command` once before each start (no shell, three
 seconds). The command prints JSON, `{"lanes":[{"lane":"name","room":"yes"}]}`,
@@ -484,7 +506,7 @@ never passed through a shell.
 | --- | --- |
 | `max` | how many agents run at once across all repositories. Omitted means 6. |
 | `per_repo` | how many agents from one repository may run at once. Omitted means 2. |
-| `hold` | a file path, or a list of them. When one exists, the queue starts nothing and stops. An agent already running is left to finish. |
+| `hold` | a file path, or a list of them. When one exists, the queue starts nothing. An agent already running is left to finish: until then the queue keeps writing its heartbeat, and carries on if the file is removed. With no run going, the queue stops. |
 | `gate` | a command run before each start. Its arguments are expanded with the issue about to start (`{repo}` `{number}` `{title}` `{label}` `{url}` `{effort}` `{issues}` `{bundle}` `{labels}`). `{workspace}` is empty, because the gate runs before a workspace is spawned, and `{prompt}` is not substituted. Exit 3 skips the issue the gate was asked about, the first of the run: that issue is tried again after `wait`. The rest of the bundle forms a run again without it on the next tick, and each issue left out gets a `skip` row in the decision log. The queue goes straight on to the next run, so a refusal about one repository (a red pull request there, a `blocked` label) does not hold the others. Exit 4 skips the run's whole repository the same way: every queued issue there waits `wait`, so the gate runs once per repository. Any other non-zero exit waits `wait`, starts nothing, and tries later: a refusal about the whole queue, such as a spend cap. Omitted means there is no gate. |
 | `wait` | how long to wait before looking again. Omitted means 30s. |
 | `label` | which label marks an issue as queued. Omitted means `next`. |
@@ -502,6 +524,7 @@ never passed through a shell.
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
 | `slots` | what holds the number of runs below `max` (below). Omitted means `max` is the limit. |
+| `sessionCap` | ends an agent run whose context passes a size (below). Omitted means the queue never ends a run for its size. |
 
 For example, a local newsyslog rule can use the PID file as its signal target:
 
@@ -621,7 +644,10 @@ no budget left) the queue makes no listing call until the reset time, and
 the heartbeat's `list_paused_until` says when.
 
 The stop is the hold file, or an interrupt. Remove the file and start
-`facet queue` again to resume.
+`facet queue` again to resume (while a run is still going, removing the file
+is enough). Every agent run and fix run has `PAGER`, `GH_PAGER` and
+`GIT_PAGER` set to `cat`, so a command run in a pseudo-terminal cannot wait
+in a pager.
 
 `facet queue --dry-run` prints the runs the next starts would take, up to
 `max`, and does not spawn a workspace or start an agent. It runs the gate.
@@ -636,7 +662,9 @@ slot the higher projects cannot fill is listed for the next project down,
 as the queue would start it. The hold file prints that nothing would
 start, and the issues are not listed.
 
-`TestQueueStopsWhenTheHoldFileExists`, `TestQueueWaitsWhenTheGateFails`,
+`TestQueueStopsWhenTheHoldFileExists`,
+`TestQueueStaysUpUnderAHoldWhileARunIsGoing`,
+`TestQueueRunsGetNoPager`, `TestQueueWaitsWhenTheGateFails`,
 `TestQueueGateSeesTheIssue`, `TestQueueGateDoesNotRunWhenEffortLabelsDisagree`,
 `TestQueueDryRunPrintsTheNextRunsAndDoesNotSpawn`,
 `TestQueueDryRunStopsWhenTheGateFails`,
@@ -860,6 +888,33 @@ worked out on every tick. The queue logs the number when it changes.
   memory cannot be read, no run is added. Omitted means memory is not used.
 - A running agent is never stopped when the limit falls.
 
+### Session cap
+
+Optional `sessionCap` ends a Claude Code agent run whose context is too big.
+Every `interval` the queue reads the newest transcript the run wrote under
+`projects` for the run's workspace. The context is the last assistant
+message's input, cache read and cache creation tokens. At `limit` the queue
+stops the run (SIGTERM to its process group, then SIGKILL after the grace),
+comments a handover on the run's first issue, runs `notify` and starts the
+issue again after `wait`. The stop is no failed try.
+
+| `sessionCap` field | |
+| --- | --- |
+| `limit` | tokens. Omitted means 300000. |
+| `interval` | how often the transcript is read. Omitted means 30s. |
+| `projects` | Claude Code's projects folder. Omitted means `~/.claude/projects`. |
+| `notify` | the command that tells the shadow. `{repo}`, `{number}`, `{context}` and `{reason}` are replaced. Omitted sends nothing. |
+
+The agent is already stopped, so the handover is written by the queue from
+the workspace: for each clone, the branch, the commits not on `origin/main`,
+the commits not pushed, the uncommitted files, and the run's last message.
+An agent that is not Claude Code writes no transcript there and is never
+ended by this check. The 250k alarm stays with `tools/session-cap`: a
+headless run cannot be told anything.
+
+`TestQueueEndsARunPastTheSessionCap` and
+`TestQueueLeavesARunUnderTheSessionCap` hold this.
+
 ### Disk
 
 Optional `disk` stops new work while the disk is low or too many issue
@@ -982,9 +1037,9 @@ starts no other fix for it. **Blocked stays blocked**: the queue neither
 fixes nor lands that pull request again, even if it turns green; it is a
 person's now. A label that cannot be added (it does not exist in the
 repository, say) is logged with the fix and tried again after `wait`, not
-every tick. A pull request that turns green (with at least one check)
-clears its record, and one that is merged or closed drops the issue from the
-state.
+every tick. A pull request that turns green keeps its fix record (tries stay
+bounded across a green-then-red cycle), and one that is merged or closed drops
+the issue from the state.
 
 **Green but behind: update and land, no model run.** With `fix.land` (on
 unless set to `false`), every queue merge goes through the update-and-wait
@@ -1057,9 +1112,8 @@ waits.
 
 `--dry-run` lists the fix runs first (`would fix <repo>#<n> PR #<pr>:
 <reason>, try <k> of <tries>`), then new starts, together up to `max`. It
-also lists what it would land (`would update …`, `would merge …`), an issue
-it would block (`would label …`) and a record it would clear (`would clear
-the fix record …`). It adds no label, updates and merges nothing, and
+also lists what it would land (`would update …`, `would merge …`) and an issue
+it would block (`would label …`). It adds no label, updates and merges nothing, and
 writes no state. It runs the gate as for a start.
 
 `TestQueueFixesARedQueuePRBeforeANewIssue`,
@@ -1077,7 +1131,7 @@ writes no state. It runs the gate as for a start.
 `TestQueueBlocksAfterTheLastFailedTry`,
 `TestQueueKeepsABlockedIssueBlocked`,
 `TestQueueTriesAMissingBlockLabelOncePerWait`,
-`TestQueueClearsTheRecordOfAPRThatTurnedGreen`,
+`TestQueueKeepsFixTriesAcrossAGreenStreak`,
 `TestQueueDoesNotCountAFixStoppedWithTheQueue`,
 `TestQueueStateSurvivesARestart`, `TestQueueStateIsSyncedBeforeTheRenameAndAfter`,
 `TestQueueRefusesAStateFileAnotherQueueHolds`,
@@ -1098,7 +1152,7 @@ writes no state. It runs the gate as for a start.
 `TestQueueRefusesAFixThatSuppresses`, `TestQueueBacksOffAnUnreadableFixDiff`,
 `TestQueueLandsNothingWithLandOff`, `TestQueueFixPromptNamesTheBase`,
 `TestQueueDryRunListsFixRunsFirstAndWritesNothing`,
-`TestQueueDryRunSaysWhatItWouldLand`, `TestQueueDryRunSaysItWouldClearARecord`,
+`TestQueueDryRunSaysWhatItWouldLand`,
 `TestQueueSerializesTwoGreenPRsTouchingASharedFile`,
 `TestQueueLandsTwoPRsWithDisjointFiles`,
 `TestQueueBlocksMergeWhenBaseMovedAfterChecks`,
@@ -1200,13 +1254,20 @@ warning, because every clone's origin is the forge.
 ## Design
 
 **`facet` knows nothing about your organisation.** Which repositories a label
-implies and what hazards an area carries are *data*, read from your workspaces
-root:
+implies and what hazards an area carries are *data*, read from facet's own
+config directory (`$XDG_CONFIG_HOME/facet`, defaulting to `~/.config/facet`,
+overridable with `FACET_ROUTING` and `FACET_KNOWLEDGE`):
 
 | File | What it holds |
 | --- | --- |
-| `.tools/routing.json` | the repo table, the label → repos prior, and the project board |
-| `.knowledge/area-*.md` | durable hazards, inlined into a spawned workspace |
+| `routing.json` | the repo table, the label → repos prior, and the project board |
+| `knowledge/area-*.md` | durable hazards, inlined into a spawned workspace |
+
+Two helper scripts keep `routing.json` consistent: `scripts/gen-owner-map.py`
+regenerates `ownerRepoToKey` from each repository's `repos[].url`, and
+`scripts/check-routing-parity.sh` verifies that `areaMap` covers every routed
+repository and that `ownerRepoToKey` has not drifted. Both default to
+`$FACET_ROUTING` or `${XDG_CONFIG_HOME:-$HOME/.config}/facet/routing.json`.
 
 A knowledge fragment holds **invariants only** — things true about a system
 whichever issue you happen to be working on. Status, phase and "as of" notes belong
@@ -1592,6 +1653,14 @@ it can be adopted by an existing, versioned set of workspaces without churn.
   `TestReapClosedFindsAMergeByTheHomeCommit`). It only narrows: a merged pull
   request does not take a workspace with unpushed commits
   (`TestReapClosedStillHoldsUnpushedCommits`).
+- **A locked worktree holds, and an interrupted delete is finished.** A
+  worktree git has locked is kept by `reap`, `--reapable` and `--safe`, with
+  the lock's reason; only a named `reap --force` removes it
+  (`TestReapReapableLeavesALockedWorktree`, `TestReapNamedRefusesALockedWorktree`,
+  `TestReapForceRemovesALockedWorktreeByName`). `reap` renames a workspace to
+  `.facet-reaping-<name>` before deleting it, and a sweep deletes what such a
+  delete left (`TestReapRenamesBeforeDeleting`,
+  `TestFinishReapingDeletesLeftoversOnly`, `TestReapSafeFinishesAnInterruptedDelete`).
 - **`reap --reapable` sweeps only worktrees inside their checkout**, never
   one elsewhere and never a bare repository's, so an everyday checkout that is
   a worktree, or a service run from one, keeps its ignored files

@@ -69,20 +69,43 @@ type queueConfig struct {
 	// Census is the census file's path; empty means no census is written.
 	// The hourly log is the same path with an l added.
 	Census string
+	// SessionCap is nil when the config has no sessionCap block. The queue
+	// then never ends a run for the size of its context.
+	SessionCap *queueSessionCap
 }
 
 // queueAgent is one command, chosen when the issue carries Label.
-// An empty Label is the default, used when no other entry matches.
+// An empty Label with an empty Lane is the default, used when no other
+// entry matches. An entry with a Lane and no Label is a model lane: it
+// takes the next issue in queue order whenever the lanes command says it
+// has room and fewer than Max of its runs are going (Max 0: only the
+// queue's own max limits it). Lanes are tried in the order they are listed.
 // Bundle is how many issues one run of Command takes from one repository.
 type queueAgent struct {
 	Label   string
+	Lane    string
+	Max     int
 	Command []string
 	Bundle  int
+}
+
+// name is what the heartbeat and the decision log call the agent.
+func (a queueAgent) name() string {
+	switch {
+	case a.Label != "":
+		return a.Label
+	case a.Lane != "":
+		return a.Lane
+	default:
+		return "default"
+	}
 }
 
 // queueAgentFile is the JSON shape of one agent, before defaults.
 type queueAgentFile struct {
 	Label   string   `json:"label"`
+	Lane    string   `json:"lane"`
+	Max     int      `json:"max"`
 	Command []string `json:"command"`
 	Bundle  *int     `json:"bundle"`
 }
@@ -125,27 +148,28 @@ func (h queueHolds) paths() []string {
 
 // queueFile is the JSON shape, before defaults and checks.
 type queueFile struct {
-	Max        *int                `json:"max"`
-	PerRepo    *int                `json:"per_repo"`
-	Hold       queueHolds          `json:"hold"`
-	Gate       []string            `json:"gate"`
-	Wait       string              `json:"wait"`
-	Label      string              `json:"label"`
-	Priorities string              `json:"priorities"`
-	Repos      []string            `json:"repos"`
-	Prompt     string              `json:"prompt"`
-	Agents     []queueAgentFile    `json:"agents"`
-	Effort     queueEffortFile     `json:"effort"`
-	State      string              `json:"state"`
-	Fix        *queueFixFile       `json:"fix"`
-	Decisions  string              `json:"decisions"`
-	Lanes      *queueLanesFile     `json:"lanes"`
-	Serialize  *queueSerializeFile `json:"serialize"`
-	Cap        *queueCapFile       `json:"cap"`
-	Heartbeat  string              `json:"heartbeat"`
-	Disk       *queueDiskFile      `json:"disk"`
-	Census     string              `json:"census"`
-	Slots      *queueSlotsFile     `json:"slots"`
+	Max        *int                 `json:"max"`
+	PerRepo    *int                 `json:"per_repo"`
+	Hold       queueHolds           `json:"hold"`
+	Gate       []string             `json:"gate"`
+	Wait       string               `json:"wait"`
+	Label      string               `json:"label"`
+	Priorities string               `json:"priorities"`
+	Repos      []string             `json:"repos"`
+	Prompt     string               `json:"prompt"`
+	Agents     []queueAgentFile     `json:"agents"`
+	Effort     queueEffortFile      `json:"effort"`
+	State      string               `json:"state"`
+	Fix        *queueFixFile        `json:"fix"`
+	Decisions  string               `json:"decisions"`
+	Lanes      *queueLanesFile      `json:"lanes"`
+	Serialize  *queueSerializeFile  `json:"serialize"`
+	Cap        *queueCapFile        `json:"cap"`
+	Heartbeat  string               `json:"heartbeat"`
+	Disk       *queueDiskFile       `json:"disk"`
+	Census     string               `json:"census"`
+	Slots      *queueSlotsFile      `json:"slots"`
+	SessionCap *queueSessionCapFile `json:"sessionCap"`
 }
 
 func loadQueueConfig(path string) (queueConfig, error) {
@@ -157,7 +181,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -268,6 +292,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 	if err != nil {
 		return queueConfig{}, err
 	}
+	cfg.SessionCap, err = normalizeSessionCap(f.SessionCap)
+	if err != nil {
+		return queueConfig{}, err
+	}
 	if err := cfg.validate(); err != nil {
 		return queueConfig{}, err
 	}
@@ -303,6 +331,8 @@ func (f queueAgentFile) agent() queueAgent {
 	}
 	return queueAgent{
 		Label:   strings.TrimSpace(f.Label),
+		Lane:    strings.ToLower(strings.TrimSpace(f.Lane)),
+		Max:     f.Max,
 		Command: f.Command,
 		Bundle:  n,
 	}
@@ -396,10 +426,22 @@ func validateQueueAgents(queueLabel string, agents []queueAgent) error {
 		return fmt.Errorf("queue config: no agents\nfix: add an agents entry whose label is empty; that command runs when the issue carries none of the others")
 	}
 	seen := map[string]bool{}
+	lanes := map[string]bool{}
 	defaults := 0
 	for _, a := range agents {
 		label := strings.TrimSpace(a.Label)
-		if label == "" {
+		if a.Lane != "" {
+			if label != "" {
+				return fmt.Errorf("queue config: the agent labelled %q also has lane %q\nfix: a model lane has no label; it takes the next issue whenever it has room", label, a.Lane)
+			}
+			if strings.Contains(a.Lane, ":") || lanes[a.Lane] {
+				return fmt.Errorf("queue config: lane %q is not a name or is listed twice\nfix: one entry per lane, named as the lanes command names it", a.Lane)
+			}
+			if a.Max < 0 {
+				return fmt.Errorf("queue config: lane %q has max %d\nfix: set max to 1 or more, or omit it", a.Lane, a.Max)
+			}
+			lanes[a.Lane] = true
+		} else if label == "" {
 			defaults++
 		}
 		if strings.EqualFold(label, queueLabel) && label != "" {
@@ -421,6 +463,12 @@ func validateQueueAgents(queueLabel string, agents []queueAgent) error {
 		if a.Bundle < 1 || a.Bundle > maxQueueBundle {
 			return fmt.Errorf("queue config: the agent labelled %q has bundle %d\nfix: set bundle from 1 to %d, or omit it for 1", displayLabel(label), a.Bundle, maxQueueBundle)
 		}
+	}
+	if len(lanes) > 0 {
+		if defaults != 0 {
+			return fmt.Errorf("queue config: lanes and a default agent are both set\nfix: model lanes replace the default agent: remove the entry with an empty label and no lane")
+		}
+		return nil
 	}
 	if defaults != 1 {
 		return fmt.Errorf("queue config: %d agents have an empty label, want 1\nfix: one entry with an empty label is the command used when no other label matches", defaults)
@@ -479,6 +527,8 @@ func (c queueConfig) agentFor(labels []string) (queueAgent, error) {
 	for i := range c.Agents {
 		a := &c.Agents[i]
 		if strings.TrimSpace(a.Label) == "" {
+			// A lane entry stands for the lanes; the first is the static
+			// answer, and resolveAgent chooses among them by room.
 			if fallback == nil {
 				fallback = a
 			}
@@ -521,4 +571,65 @@ func expand(s string, vars map[string]string) string {
 		}
 		s = rest[j+1:]
 	}
+}
+
+const (
+	// defaultSessionCapLimit is the context size, in tokens, at which the
+	// queue ends a run (the fleet's cap for every session).
+	defaultSessionCapLimit = 300000
+	// defaultSessionCapInterval is how often the queue reads the transcript.
+	defaultSessionCapInterval = 30 * time.Second
+)
+
+// queueSessionCap ends an agent run whose context grows past Limit. Nil means
+// the queue never ends a run for its size.
+type queueSessionCap struct {
+	Limit int
+	// Projects is the directory where Claude Code keeps one folder of
+	// transcripts per working directory.
+	Projects string
+	Interval time.Duration
+	// Notify is the command that tells the shadow. {repo}, {number},
+	// {context} and {reason} are replaced.
+	Notify []string
+}
+
+// queueSessionCapFile is the JSON shape of sessionCap, before defaults.
+type queueSessionCapFile struct {
+	Limit    *int     `json:"limit"`
+	Projects string   `json:"projects"`
+	Interval string   `json:"interval"`
+	Notify   []string `json:"notify"`
+}
+
+func normalizeSessionCap(raw *queueSessionCapFile) (*queueSessionCap, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	c := &queueSessionCap{Limit: defaultSessionCapLimit, Interval: defaultSessionCapInterval, Notify: raw.Notify}
+	if raw.Limit != nil {
+		if *raw.Limit < 1 {
+			return nil, fmt.Errorf("queue config: sessionCap.limit is %d\nfix: set limit to a number of tokens, such as 300000, or omit it", *raw.Limit)
+		}
+		c.Limit = *raw.Limit
+	}
+	if s := strings.TrimSpace(raw.Interval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("queue config: sessionCap.interval %q is not a duration\nfix: use a Go duration such as 30s", raw.Interval)
+		}
+		c.Interval = d
+	}
+	c.Projects = strings.TrimSpace(raw.Projects)
+	if c.Projects == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, fmt.Errorf("queue config: sessionCap.projects is not set and the home directory is unknown: %w\nfix: set sessionCap.projects to Claude Code's projects directory", err)
+		}
+		c.Projects = filepath.Join(home, ".claude", "projects")
+	}
+	if len(c.Notify) > 0 && strings.TrimSpace(c.Notify[0]) == "" {
+		return nil, fmt.Errorf("queue config: sessionCap.notify has an empty command\nfix: set sessionCap.notify to an argument list, or omit it")
+	}
+	return c, nil
 }

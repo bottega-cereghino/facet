@@ -5,9 +5,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bottega-cereghino/facet/internal/manifest"
 )
@@ -26,10 +28,14 @@ type Roots struct {
 	// Knowledge holds the area-*.md hazard fragments inlined into spawned
 	// workspaces.
 	Knowledge string
+	// Warnings holds non-fatal notices from resolving the roots, such as a
+	// fallback to a legacy default path.
+	Warnings []string
 }
 
-// Load resolves the roots from the environment, falling back to ~/Workspaces
-// and ~/Projects.
+// Load resolves the roots from the environment, falling back to ~/Workspaces,
+// ~/Projects, and $XDG_CONFIG_HOME/facet (default ~/.config/facet) for routing
+// and knowledge.
 func Load() (Roots, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -40,9 +46,73 @@ func Load() (Roots, error) {
 		Projects:   envOr("FACET_PROJECTS", filepath.Join(home, "Projects")),
 	}
 	r.Mirrors = envOr("FACET_MIRRORS", filepath.Join(r.Projects, ".mirrors"))
-	r.Routing = envOr("FACET_ROUTING", filepath.Join(r.Workspaces, ".tools", "routing.json"))
-	r.Knowledge = envOr("FACET_KNOWLEDGE", filepath.Join(r.Workspaces, ".knowledge"))
+	cfgDir := filepath.Join(envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "facet")
+
+	var warn string
+	r.Routing, warn = resolveWithLegacy(
+		"FACET_ROUTING",
+		"routing table",
+		filepath.Join(cfgDir, "routing.json"),
+		filepath.Join(r.Workspaces, ".tools", "routing.json"),
+	)
+	if warn != "" {
+		r.Warnings = append(r.Warnings, warn)
+	}
+	r.Knowledge, warn = resolveWithLegacy(
+		"FACET_KNOWLEDGE",
+		"knowledge notes",
+		filepath.Join(cfgDir, "knowledge"),
+		filepath.Join(r.Workspaces, ".knowledge"),
+	)
+	if warn != "" {
+		r.Warnings = append(r.Warnings, warn)
+	}
 	return r, nil
+}
+
+// resolveWithLegacy honours envKey when set; otherwise it prefers target under
+// facet's config directory, falling back to legacy under the workspaces root
+// when target does not exist yet and legacy does.
+//
+// Temporary fallback for the move out of <workspaces>/.tools/routing.json and
+// <workspaces>/.knowledge; remove after a release with this fallback has been
+// installed.
+func resolveWithLegacy(envKey, kind, target, legacy string) (path, warning string) {
+	if v := os.Getenv(envKey); v != "" {
+		return v, ""
+	}
+	if _, err := os.Stat(target); err == nil {
+		return target, ""
+	} else if errors.Is(err, os.ErrNotExist) {
+		if _, lerr := os.Stat(legacy); lerr == nil {
+			msg := fmt.Sprintf(
+				"reading %s from %s (old default); new default is %s\nfix: mkdir -p %s && mv %s %s",
+				kind, legacy, target,
+				shellQuote(filepath.Dir(target)),
+				shellQuote(legacy),
+				shellQuote(target),
+			)
+			return legacy, msg
+		}
+	}
+	return target, ""
+}
+
+func shellQuote(s string) string {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '/', r == '.', r == '-', r == '_', r == '+':
+		default:
+			return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+		}
+	}
+	if s == "" {
+		return "''"
+	}
+	return s
 }
 
 func envOr(key, fallback string) string {

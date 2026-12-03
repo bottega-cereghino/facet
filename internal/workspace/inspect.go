@@ -182,6 +182,13 @@ func inspectClone(git gitx.Runner, dir, p, gone, repo string, pr PRLookup) Clone
 	} else {
 		c.WorktreeOf = of
 	}
+	if c.WorktreeOf != "" {
+		if locked, reason, err := worktreeLock(git, c.WorktreeOf, p); err != nil {
+			c.Unverifiable = append(c.Unverifiable, fmt.Sprintf("could not tell whether git has locked it: %v", err))
+		} else {
+			c.Locked, c.LockReason = locked, reason
+		}
+	}
 	own := c.WorktreeOf == ""
 
 	// core.worktree can point git at another directory, and every check of

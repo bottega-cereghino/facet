@@ -140,6 +140,29 @@ func TestQueueReportBlockedNowFromState(t *testing.T) {
 	}
 }
 
+func TestQueueReportBlockedNowIncludesNoPRFailedAndRefusedMerges(t *testing.T) {
+	cfg := writeReportLog(t, row("2026-11-24T10:00:00Z", "codex", "start", "a"))
+	cfg.State = filepath.Join(t.TempDir(), "state.json")
+	st := newQueueState()
+	st.Fixes["o/r#1"] = &fixRecord{PR: 11, Runs: 2, Blocked: true}
+	st.NoPR["o/r#2"] = &noPRRecord{Count: 2, Blocked: true}
+	st.NoPR["o/r#3"] = &noPRRecord{Count: 1} // not blocked yet
+	st.Started["o/r#4"] = startedIssue{Repo: "o/r", Number: 4, PR: 14}
+	st.Merges["o/r#14"] = &mergeHold{Head: "h1", Count: 5, Stopped: true}
+	st.Started["o/r#5"] = startedIssue{Repo: "o/r", Number: 5, PR: 15}
+	st.Merges["o/r#15"] = &mergeHold{Head: "h2", Count: 2, Stopped: false} // still retrying
+	st.Failed["o/r#6"] = true
+	st.Merges["o/r#17"] = &mergeHold{Issue: "o/r#7", Head: "h3", Count: 5, Stopped: true}
+	if err := st.save(cfg.State); err != nil {
+		t.Fatal(err)
+	}
+	rep := reportJSON(t, cfg)
+	want := []string{"o/r#1", "o/r#2", "o/r#4", "o/r#6", "o/r#7"}
+	if strings.Join(rep.BlockedNow, ",") != strings.Join(want, ",") {
+		t.Errorf("blocked now = %v, want %v", rep.BlockedNow, want)
+	}
+}
+
 func censusLine(at string, total, startable, running, free int, by map[string]int) string {
 	ts, _ := time.Parse(time.RFC3339, at)
 	b, _ := json.Marshal(censusRow{At: ts, Total: total, Startable: startable, Running: running, FreeSlots: free, ByReason: by})

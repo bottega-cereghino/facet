@@ -114,7 +114,7 @@ func addWorktree(git gitx.Runner, checkout, dir string, skipLFS bool, rep Report
 		return false, err
 	}
 	if err := placeStaged(stage, dir); err != nil {
-		_ = removeWorktree(git, checkout, stage)
+		_ = removeWorktree(git, checkout, stage, false)
 		return false, err
 	}
 	if _, err := git.Run(checkout, nil, "worktree", "repair", "--", dir); err != nil {
@@ -176,8 +176,9 @@ func ownWorkTree(git gitx.Runner, dir string) (bool, error) {
 
 // removeWorktree removes the linked worktree at dir through its checkout, so the
 // checkout forgets it and its branch is free to be checked out again. reap has
-// decided by now, so --force is given twice: once for its changes, once for a
-// lock.
+// decided by now, so --force is given once, for its changes. A lock holds
+// unless forceLock is set (a named reap with --force): then --force is given a
+// second time, for the lock.
 //
 // Only what the checkout lists as one of its worktrees is removed, never a
 // folder that merely sits inside one, and the listing is read first: git goes
@@ -187,7 +188,7 @@ func ownWorkTree(git gitx.Runner, dir string) (bool, error) {
 // made writable before git runs, so it can empty them. When git still fails (a
 // worktree holding submodules cannot be removed), the rest is deleted by hand,
 // and the checkout's entry for this worktree alone is dropped.
-func removeWorktree(git gitx.Runner, checkout, dir string) error {
+func removeWorktree(git gitx.Runner, checkout, dir string, forceLock bool) error {
 	list, err := git.Run(checkout, nil, "worktree", "list", "--porcelain")
 	if err != nil {
 		return fmt.Errorf("could not list %s's worktrees to check %s: %w", checkout, dir, err)
@@ -195,11 +196,19 @@ func removeWorktree(git gitx.Runner, checkout, dir string) error {
 	if !listed(linkedWorktrees(list), dir) {
 		return fmt.Errorf("%s is not a worktree %s lists; left alone\nfix: `git -C %s worktree list` shows its worktrees", dir, checkout, checkout)
 	}
+	force := []string{"worktree", "remove", "--force"}
+	if forceLock {
+		force = append(force, "--force")
+	} else if locked, reason, err := worktreeLock(git, checkout, dir); err != nil {
+		return fmt.Errorf("could not tell whether git has locked %s: %w", dir, err)
+	} else if locked {
+		return fmt.Errorf("%s is a worktree git has locked (reason: %q); left alone\nfix: `git -C %s worktree unlock %s`, or name it with --force", dir, reason, checkout, dir)
+	}
 	// Resolved now, while it exists: once deleted, /var no longer resolves to
 	// the /private/var git lists.
 	resolved := realPath(dir)
 	makeDirsWritable(dir)
-	if _, err := git.Run(checkout, nil, "worktree", "remove", "--force", "--force", "--", dir); err == nil {
+	if _, err := git.Run(checkout, nil, append(force, "--", dir)...); err == nil {
 		return nil
 	}
 	if err := removeAllForce(dir); err != nil {
@@ -212,7 +221,7 @@ func removeWorktree(git gitx.Runner, checkout, dir string) error {
 	// on a disk that is not mounted included. remove of a directory that is
 	// gone drops its entry alone.
 	if list, err := git.Run(checkout, nil, "worktree", "list", "--porcelain"); err != nil || listed(linkedWorktrees(list), resolved) {
-		if _, err := git.Run(checkout, nil, "worktree", "remove", "--force", "--force", "--", resolved); err != nil {
+		if _, err := git.Run(checkout, nil, append(force, "--", resolved)...); err != nil {
 			return fmt.Errorf("deleted the worktree %s, but %s still lists it: %w\nfix: run `git -C %s worktree remove --force --force %s`", dir, checkout, err, checkout, dir)
 		}
 	}
@@ -385,4 +394,32 @@ func networkRemote(url string) bool {
 	colon := strings.IndexByte(url, ':')
 	slash := strings.IndexByte(url, '/')
 	return colon > 0 && (slash < 0 || colon < slash)
+}
+
+// worktreeLock reads whether checkout's `git worktree list --porcelain` marks
+// the worktree at dir as locked, and the reason given. Each worktree is a block
+// of lines: "worktree <path>", then "locked" or "locked <reason>".
+func worktreeLock(git gitx.Runner, checkout, dir string) (locked bool, reason string, err error) {
+	list, err := git.Run(checkout, nil, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false, "", err
+	}
+	want := realPath(dir)
+	in := false
+	for _, line := range strings.Split(list, "\n") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			in = path == dir || realPath(path) == want
+			continue
+		}
+		if !in {
+			continue
+		}
+		if line == "locked" {
+			return true, "", nil
+		}
+		if r, ok := strings.CutPrefix(line, "locked "); ok {
+			return true, r, nil
+		}
+	}
+	return false, "", nil
 }

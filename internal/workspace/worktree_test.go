@@ -197,7 +197,8 @@ func TestReapRemovesTheWorktreeAndLeavesTheCheckout(t *testing.T) {
 	}
 }
 
-// A locked worktree is removed too: reap has decided by then.
+// A locked worktree is removed only when the caller forces the lock (a named
+// reap with --force), and then it is removed (#605).
 func TestRemoveWorktreeRemovesALockedOne(t *testing.T) {
 	t.Parallel()
 	roots, ws, _, checkout := worktreeSetup(t)
@@ -206,7 +207,30 @@ func TestRemoveWorktreeRemovesALockedOne(t *testing.T) {
 	}
 	clone := filepath.Join(ws, "repo")
 	gitOut(t, checkout, "worktree", "lock", clone)
-	assertWorktreeGone(t, checkout, clone)
+	if err := removeWorktree(gitx.Git{}, checkout, clone, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
+		t.Fatalf("worktree still there: %v", err)
+	}
+}
+
+// Without the force a lock holds, and the lock's reason is named.
+func TestRemoveWorktreeKeepsALockedOneWithoutForce(t *testing.T) {
+	t.Parallel()
+	roots, ws, _, checkout := worktreeSetup(t)
+	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
+		t.Fatal(err)
+	}
+	clone := filepath.Join(ws, "repo")
+	gitOut(t, checkout, "worktree", "lock", "--reason", "on a usb stick", clone)
+	err := removeWorktree(gitx.Git{}, checkout, clone, false)
+	if err == nil || !strings.Contains(err.Error(), "on a usb stick") {
+		t.Fatalf("removeWorktree of a locked worktree = %v; want a refusal naming the reason", err)
+	}
+	if _, err := os.Lstat(clone); err != nil {
+		t.Fatalf("the locked worktree was deleted: %v", err)
+	}
 }
 
 // A worktree git will not remove (here its .git file was damaged; older gits
@@ -230,7 +254,7 @@ func TestRemoveWorktreeFallsBackToDeletingByHand(t *testing.T) {
 
 func assertWorktreeGone(t *testing.T, checkout, clone string) {
 	t.Helper()
-	if err := removeWorktree(gitx.Git{}, checkout, clone); err != nil {
+	if err := removeWorktree(gitx.Git{}, checkout, clone, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(clone); !os.IsNotExist(err) {
@@ -586,7 +610,7 @@ func TestRemoveWorktreeLeavesAFolderItDoesNotList(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "settings.local"), []byte("ignored, only copy\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeWorktree(gitx.Git{}, checkout, src); err == nil {
+	if err := removeWorktree(gitx.Git{}, checkout, src, false); err == nil {
 		t.Error("removeWorktree returned no error for a folder that is not a worktree")
 	}
 	if _, err := os.Stat(filepath.Join(src, "settings.local")); err != nil {
@@ -693,7 +717,7 @@ func TestRemoveWorktreeFallbackKeepsOtherWorktreeEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: /nowhere\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeWorktree(gitx.Git{}, checkout, wt); err != nil {
+	if err := removeWorktree(gitx.Git{}, checkout, wt, false); err != nil {
 		t.Fatal(err)
 	}
 	list := gitOut(t, checkout, "worktree", "list", "--porcelain")

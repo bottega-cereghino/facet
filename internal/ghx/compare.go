@@ -40,12 +40,17 @@ func (CLI) CompareFiles(repo, base, head string) ([]DiffFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	files, missing, err := parseCompareFiles(out)
+	files, missing, mergeBase, err := parseCompareFiles(out)
 	if err != nil {
 		return nil, fmt.Errorf("parse compare %s %s...%s: %w", repo, base, head, err)
 	}
+	// The compare is the change since head forked from base, so the old
+	// side of a file is read there. Base itself may have moved on.
+	if mergeBase == "" {
+		mergeBase = base
+	}
 	for _, m := range missing {
-		patch, err := localPatch(repo, base, head, m)
+		patch, err := localPatch(repo, mergeBase, head, m)
 		if err != nil {
 			return nil, err
 		}
@@ -61,13 +66,18 @@ type patchless struct {
 	added          bool
 }
 
-func parseCompareFiles(body []byte) ([]DiffFile, []patchless, error) {
+// parseCompareFiles also returns the merge base the response names, or "".
+func parseCompareFiles(body []byte) ([]DiffFile, []patchless, string, error) {
 	dec := json.NewDecoder(strings.NewReader(string(body)))
 	var out []DiffFile
 	var missing []patchless
 	pages := 0
+	mergeBase := ""
 	for dec.More() {
 		var cmp struct {
+			MergeBase struct {
+				SHA string `json:"sha"`
+			} `json:"merge_base_commit"`
 			Files []struct {
 				Filename string  `json:"filename"`
 				Patch    *string `json:"patch"`
@@ -77,11 +87,14 @@ func parseCompareFiles(body []byte) ([]DiffFile, []patchless, error) {
 			} `json:"files"`
 		}
 		if err := dec.Decode(&cmp); err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		pages++
+		if mergeBase == "" {
+			mergeBase = cmp.MergeBase.SHA
+		}
 		if len(cmp.Files) >= CompareFileLimit {
-			return nil, nil, fmt.Errorf("diff truncated: reached GitHub's %d-file compare limit", CompareFileLimit)
+			return nil, nil, "", fmt.Errorf("diff truncated: reached GitHub's %d-file compare limit", CompareFileLimit)
 		}
 		for _, f := range cmp.Files {
 			if f.Filename == "" {
@@ -102,10 +115,10 @@ func parseCompareFiles(body []byte) ([]DiffFile, []patchless, error) {
 		}
 	}
 	if pages == 0 {
-		return nil, nil, errors.New("empty compare response")
+		return nil, nil, "", errors.New("empty compare response")
 	}
 	if len(out) >= CompareFileLimit {
-		return nil, nil, fmt.Errorf("diff truncated: reached GitHub's %d-file compare limit", CompareFileLimit)
+		return nil, nil, "", fmt.Errorf("diff truncated: reached GitHub's %d-file compare limit", CompareFileLimit)
 	}
-	return out, missing, nil
+	return out, missing, mergeBase, nil
 }

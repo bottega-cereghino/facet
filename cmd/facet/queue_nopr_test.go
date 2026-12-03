@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
 )
@@ -153,5 +155,102 @@ func TestExit75IsNotCountedAsNoPR(t *testing.T) {
 	st, err := loadQueueState(cfg.State)
 	if err != nil || len(st.NoPR) != 0 || len(labels.list()) != 0 {
 		t.Fatalf("noPR = %+v, labels = %q, %v", st.NoPR, labels.list(), err)
+	}
+}
+
+// An agent that exits 0 without a pull request, day after day: the count
+// must survive forgetStarted past startedKeep, or the issue is never blocked.
+func TestNoPRCountSurvivesForgetStartedWhileTheIssueIsListed(t *testing.T) {
+	w := &noPRWorld{}
+	r, _, _ := newNoPRRunner(t, w)
+	iss := noPRIssue()
+	r.recordStarted([]queuedIssue{iss}, "")
+	r.noteNoPR(context.Background(), iss)
+	s := r.state.Started[iss.key()]
+	s.At = r.env.now().Add(-startedKeep - time.Hour)
+	r.state.Started[iss.key()] = s
+	r.forgetStarted(iss)
+	if _, ok := r.state.Started[iss.key()]; ok {
+		t.Fatal("the started record was kept")
+	}
+	if n := r.state.NoPR[iss.key()]; n == nil || n.Count != 1 {
+		t.Fatalf("count lost: %+v", r.state.NoPR)
+	}
+	r.noteNoPR(context.Background(), iss)
+	if n := r.state.NoPR[iss.key()]; n == nil || !n.Blocked {
+		t.Fatalf("not blocked on the second exit: %+v", r.state.NoPR)
+	}
+}
+
+// GitHub's listing for the queue label still returns an issue that also
+// carries the block label. It must not be picked.
+func TestAnIssueWithTheBlockLabelIsNotStarted(t *testing.T) {
+	w := &noPRWorld{}
+	r, _, _ := newNoPRRunner(t, w)
+	iss := noPRIssue()
+	iss.Issue.Labels = []ghx.Label{{Name: "next"}, {Name: "Blocked"}}
+	r.mu.Lock()
+	got := r.blocked(iss, r.env.now())
+	r.mu.Unlock()
+	if !got {
+		t.Fatal("an issue labelled blocked can be started")
+	}
+}
+
+type failingLabels struct {
+	labelCalls
+	fail bool
+}
+
+func (f *failingLabels) add(repo string, n int, label string) error {
+	_ = f.labelCalls.add(repo, n, label)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail {
+		return errors.New("label not found")
+	}
+	return nil
+}
+
+// A label that cannot be added parks the issue: the agent is not started
+// again, and only the label is tried again after wait.
+func TestNoPRLabelFailureParksTheIssueAndRetriesOnlyTheLabel(t *testing.T) {
+	w := &noPRWorld{}
+	r, _, env := newNoPRRunner(t, w)
+	fl := &failingLabels{fail: true}
+	r.env.addLabel = fl.add
+	_ = env
+	iss := noPRIssue()
+	r.recordStarted([]queuedIssue{iss}, "")
+	r.noteNoPR(context.Background(), iss)
+	r.noteNoPR(context.Background(), iss)
+	r.mu.Lock()
+	parked := r.blocked(iss, r.env.now())
+	r.mu.Unlock()
+	if !parked {
+		t.Fatal("the issue can be started while its label is missing")
+	}
+	if len(fl.list()) != 1 {
+		t.Fatalf("label calls = %v", fl.list())
+	}
+	// Before wait: no call.
+	r.retryNoPRLabels(context.Background())
+	if len(fl.list()) != 1 {
+		t.Fatalf("label retried before wait: %v", fl.list())
+	}
+	now := r.env.now()
+	r.env.now = func() time.Time { return now.Add(r.cfg.Wait + time.Second) }
+	fl.mu.Lock()
+	fl.fail = false
+	fl.mu.Unlock()
+	r.retryNoPRLabels(context.Background())
+	if len(fl.list()) != 2 {
+		t.Fatalf("label not retried after wait: %v", fl.list())
+	}
+	if n := r.state.NoPR[iss.key()]; n == nil || !n.Blocked || n.Unlabeled {
+		t.Fatalf("state = %+v", r.state.NoPR)
+	}
+	if len(w.comments) != 1 {
+		t.Fatalf("comments = %v", w.comments)
 	}
 }

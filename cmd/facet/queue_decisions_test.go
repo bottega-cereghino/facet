@@ -492,3 +492,37 @@ func TestQueueDecisionsSkipOncePerChangeOfReason(t *testing.T) {
 		t.Fatalf("first row at %s, want the first tick's time", rows[0].At)
 	}
 }
+
+func TestQueueDecisionsExit75WritesNoStartRow(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "queue-gate.jsonl")
+	tempfail := writeExe(t, "tempfail", "#!/bin/sh\nexit 75\n")
+	cfg := queueConfig{
+		Max:       1,
+		PerRepo:   defaultQueuePerRepo,
+		Wait:      10 * time.Millisecond,
+		Label:     "next",
+		Repos:     []string{"acme/widgets"},
+		Prompt:    "Do {issues}",
+		Decisions: logFile,
+		Agents:    []queueAgent{{Label: "", Bundle: 1, Command: []string{tempfail, "{prompt}"}}},
+	}
+	r, err := newQueueRunner(cfg, queueEnv{
+		out:   &bytes.Buffer{},
+		spawn: func(string, int) (string, error) { return dir, nil },
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "")
+
+	rows, _ := readDecisionLines(t, logFile)
+	for _, row := range rows {
+		if row.Decision == "start" {
+			t.Fatalf("exit 75 wrote a start row: %+v", rows)
+		}
+	}
+	if len(rows) != 1 || rows[0].Decision != "skip" || !strings.Contains(rows[0].Why, "exit 75") {
+		t.Fatalf("rows = %+v, want one skip row for exit 75", rows)
+	}
+}

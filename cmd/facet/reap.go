@@ -145,6 +145,15 @@ func newReapCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if !dryRun {
+					finished, err := workspace.FinishReaping(root)
+					for _, f := range finished {
+						fmt.Printf("finished an interrupted delete: removed %s\n", f)
+					}
+					if err != nil {
+						fmt.Printf("%v\n", err)
+					}
+				}
 				dirs, err := workspace.Dirs(root, true)
 				if err != nil {
 					return err
@@ -255,6 +264,7 @@ func newReapCmd() *cobra.Command {
 			if l := mux.Pick(); l != nil && !st.Worktree {
 				_ = l.Kill(filepath.Base(st.Dir), st.Dir)
 			}
+			st.ForceLock = force
 			if err := workspace.Reap(st, git); err != nil {
 				return err
 			}
