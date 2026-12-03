@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,7 +132,13 @@ func runSpawn(o spawnOpts) error {
 			m.LFS[r.Dir] = *r.LFS
 		}
 	}
-	if err := os.MkdirAll(ws, 0o777); err != nil {
+	if err := os.MkdirAll(roots.Workspaces, 0o777); err != nil {
+		return err
+	}
+	if err := os.Mkdir(ws, 0o777); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists", ws)
+		}
 		return err
 	}
 	if err := m.Write(ws); err != nil {
@@ -540,7 +547,10 @@ func writeBackScope(gh ghx.Client, repo string, number int, keys []string, rep w
 	if err != nil {
 		return err
 	}
-	body, changed := routing.UpsertScope(fresh.Body, keys)
+	body, changed, err := routing.UpsertScope(fresh.Body, keys)
+	if err != nil {
+		return err
+	}
 	if !changed {
 		return nil
 	}

@@ -67,6 +67,7 @@ func TestParseRef(t *testing.T) {
 		{"owner/repo#", Ref{}, true},
 		{"own er/repo#7", Ref{}, true},
 		{"", Ref{}, true},
+		{"o/r/x#1", Ref{}, true}, // a third path part is no repo
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {

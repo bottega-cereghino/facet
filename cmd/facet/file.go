@@ -107,7 +107,10 @@ func runFile(o fileOpts) error {
 	// The repo set is the author's answer to the question `facet spawn` would
 	// otherwise have to guess. Recording it here means the first spawn is exact.
 	if len(o.Repos) > 0 {
-		body, _ = routing.UpsertScope(body, o.Repos)
+		body, _, err = routing.UpsertScope(body, o.Repos)
+		if err != nil {
+			return err
+		}
 	}
 
 	terms := routing.SearchTerms(o.Title)

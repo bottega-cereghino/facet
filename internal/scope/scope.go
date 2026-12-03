@@ -46,6 +46,9 @@ func ParseRef(s string) (Ref, error) {
 	if !ok || owner == "" || name == "" {
 		return Ref{}, fmt.Errorf("scope entry %q does not name owner/repo before the '#'\n%s", s, refFix)
 	}
+	if strings.Contains(name, "/") {
+		return Ref{}, fmt.Errorf("scope entry %q has more than owner/repo before the '#'\n%s", s, refFix)
+	}
 	if strings.ContainsAny(repo, " \t") {
 		return Ref{}, fmt.Errorf("scope entry %q has whitespace inside owner/repo\n%s", s, refFix)
 	}

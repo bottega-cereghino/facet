@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -106,10 +107,11 @@ func runRestore(noWorktree bool) error {
 		return err
 	}
 	rep := workspace.Reporter{W: os.Stdout}
+	var errs []error
 	for _, dir := range dirs {
 		if _, err := workspace.Sync(roots, dir, git, rep, workspace.SyncOptions{Bootstrap: true, Worktrees: !noWorktree}); err != nil {
-			return fmt.Errorf("%s: %w", dir, err)
+			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

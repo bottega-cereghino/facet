@@ -121,8 +121,9 @@ func newCommentEditCmd() *cobra.Command {
 			"number and not the comment's position in the thread. An id names a\n" +
 			"comment anywhere in the repository, so the edit refuses when it is not on\n" +
 			"the issue named, and says which issue it is on.\n\n" +
-			"GitHub permits editing only comments this credential wrote, and refuses\n" +
-			"the rest, so this cannot rewrite anyone else's words.",
+			"GitHub permits an account with write access to edit other authors'\n" +
+			"comments as well as its own, so check the author in `facet comment list`\n" +
+			"before editing.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ref, err := parseIssueRef(args[0])

@@ -11,6 +11,7 @@ import (
 	"github.com/bottega-cereghino/facet/internal/config"
 	"github.com/bottega-cereghino/facet/internal/ghx"
 	"github.com/bottega-cereghino/facet/internal/knowledge"
+	"github.com/bottega-cereghino/facet/internal/manifest"
 )
 
 // A fragment with no review date is stale and says so, instead of printing
@@ -210,5 +211,59 @@ func TestSpawnRefusesWhenHomeCloneCheckoutFails(t *testing.T) {
 	}
 	if _, statErr := os.Stat(sentinel); statErr == nil {
 		t.Error("--exec launched even though the home clone failed")
+	}
+}
+
+// racingSpawnGH simulates a second spawn creating the workspace directory
+// between runSpawn's early Stat check and its directory creation.
+type racingSpawnGH struct {
+	fakeGH
+	wsDir string
+	iss   *ghx.Issue
+}
+
+func (r *racingSpawnGH) ViewIssue(_ string, _ int) (*ghx.Issue, error) {
+	return r.iss, nil
+}
+
+func (r *racingSpawnGH) DevelopBranch(_ string, _ int, _, branch string) (string, error) {
+	if err := os.MkdirAll(r.wsDir, 0o777); err != nil {
+		return "", err
+	}
+	return branch, nil
+}
+
+// Two spawns of the same issue must not build into the same directory: the
+// second must fail when creating the directory exclusively.
+func TestSpawnCreatesWorkspaceDirExclusively(t *testing.T) {
+	tmp := t.TempDir()
+	wsRoot := filepath.Join(tmp, "workspaces")
+	routingPath := filepath.Join(tmp, "routing.json")
+	if err := os.WriteFile(routingPath, []byte(`{
+		"version": 1,
+		"repos": {"app": {"dir": "app", "url": "`+filepath.ToSlash(filepath.Join(tmp, "absent.git"))+`"}},
+		"ownerRepoToKey": {"acme/app": "app"}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsDir := filepath.Join(wsRoot, "iss-app-7-hello")
+
+	prevRoots := roots
+	roots = config.Roots{Workspaces: wsRoot, Mirrors: filepath.Join(tmp, "mirrors"), Routing: routingPath}
+	t.Cleanup(func() { roots = prevRoots })
+
+	prevGH := gh
+	gh = &racingSpawnGH{
+		wsDir: wsDir,
+		iss:   &ghx.Issue{Number: 7, Title: "hello", State: "OPEN", URL: "https://example.com/7"},
+	}
+	t.Cleanup(func() { gh = prevGH })
+
+	err := runSpawn(spawnOpts{Number: 7, Repo: "acme/app", Slug: "hello", Yes: true})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("runSpawn = %v; want already exists refusal", err)
+	}
+	if _, statErr := os.Stat(manifest.Path(wsDir)); !os.IsNotExist(statErr) {
+		t.Errorf("second spawn wrote .workspace.json into the existing directory")
 	}
 }

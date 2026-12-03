@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -18,12 +19,14 @@ const scopeHeading = "Repos in scope"
 //
 // It rewrites part of someone's issue body, so it is deliberately timid. The
 // neighbouring sections come back byte for byte, an existing heading keeps
-// whatever level the author used, an empty repo set is never written, and a body
+// whatever level the author used, an empty repo set is never written, a body
 // that already says the right thing is left alone -- so spawning twice does not
-// churn the issue's edit history.
-func UpsertScope(body string, repos []string) (out string, changed bool) {
+// churn the issue's edit history -- and an existing section containing prose or
+// checkboxes is refused rather than overwritten so nothing the author wrote is
+// lost.
+func UpsertScope(body string, repos []string) (out string, changed bool, err error) {
 	if len(repos) == 0 {
-		return body, false
+		return body, false, nil
 	}
 	want := strings.Join(repos, ", ")
 
@@ -38,11 +41,16 @@ func UpsertScope(body string, repos []string) (out string, changed bool) {
 		case strings.HasSuffix(body, "\n"):
 			sep = "\n"
 		}
-		return body + sep + "## " + scopeHeading + "\n\n" + want + "\n", true
+		return body + sep + "## " + scopeHeading + "\n\n" + want + "\n", true, nil
 	}
 
-	if strings.TrimSpace(body[s.contentStart:s.end]) == want {
-		return body, false
+	existing := strings.TrimSpace(body[s.contentStart:s.end])
+	if existing == want {
+		return body, false, nil
+	}
+	if !isPlainScopeSection(existing) {
+		return body, false, fmt.Errorf("existing %q section contains prose or checkboxes; leaving it untouched so nothing is lost\n"+
+			"fix: update the %q section by hand", s.name, s.name)
 	}
 
 	// The author's own heading text is kept exactly, alongside its level
@@ -55,9 +63,44 @@ func UpsertScope(body string, repos []string) (out string, changed bool) {
 	head := strings.Repeat("#", s.level) + " " + s.name
 	rest := body[s.end:] // begins at the next heading, or is empty
 	if rest == "" {
-		return body[:s.headStart] + head + "\n\n" + want + "\n", true
+		return body[:s.headStart] + head + "\n\n" + want + "\n", true, nil
 	}
-	return body[:s.headStart] + head + "\n\n" + want + "\n\n" + rest, true
+	return body[:s.headStart] + head + "\n\n" + want + "\n\n" + rest, true, nil
+}
+
+// plainScopeToken matches one bare repo key, owner/repo, or GitHub URL token.
+var plainScopeToken = regexp.MustCompile(`^(?:https?://)?[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+
+// isPlainScopeSection reports whether content is empty, a form placeholder, or
+// a plain list of repo tokens (comma- or newline-separated, optionally
+// backticked) with no checkboxes or prose. Only plain sections may be replaced
+// wholesale without losing what the author wrote.
+func isPlainScopeSection(content string) bool {
+	if content == "" ||
+		strings.EqualFold(content, "_No response_") ||
+		strings.EqualFold(content, "none") ||
+		strings.EqualFold(content, "unsure") {
+		return true
+	}
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if taskListItem.MatchString(line) {
+			return false
+		}
+		for _, part := range strings.Split(line, ",") {
+			tok := strings.TrimSpace(part)
+			if strings.HasPrefix(tok, "`") && strings.HasSuffix(tok, "`") && len(tok) >= 2 {
+				tok = tok[1 : len(tok)-1]
+			}
+			if !plainScopeToken.MatchString(tok) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // anyHeading matches the start of a heading line of any level, `#` to

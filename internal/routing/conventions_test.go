@@ -154,6 +154,8 @@ func TestSearchTerms(t *testing.T) {
 		"no colon at all here": "colon here",
 		// A colon after the prefix would be a search qualifier: it splits words.
 		"retry: backoff:exponential for the uploader": "backoff exponential uploader",
+		// A word with a leading dash would be a search exclusion.
+		"retry: -broken uploader --verbose output": "broken uploader verbose output",
 	}
 	for title, want := range tests {
 		if got := SearchTerms(title); got != want {
