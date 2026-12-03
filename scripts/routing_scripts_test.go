@@ -11,7 +11,7 @@ import (
 
 func TestGenOwnerMapAndCheckRoutingParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not on PATH")
+		t.Fatalf("python3 is required: %v", err)
 	}
 
 	tmp := t.TempDir()
@@ -96,7 +96,7 @@ func TestGenOwnerMapAndCheckRoutingParity(t *testing.T) {
 
 func TestCheckRoutingParityReportsUnmappedAndUnknown(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not on PATH")
+		t.Fatalf("python3 is required: %v", err)
 	}
 
 	tmp := t.TempDir()
@@ -134,7 +134,7 @@ func TestCheckRoutingParityReportsUnmappedAndUnknown(t *testing.T) {
 
 func TestGenOwnerMapRefusesUnparseableURL(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not on PATH")
+		t.Fatalf("python3 is required: %v", err)
 	}
 
 	tmp := t.TempDir()
