@@ -137,7 +137,7 @@ func SearchTerms(title string) string {
 	s = strings.ReplaceAll(s, ":", " ")
 	var out []string
 	for _, w := range strings.Fields(s) {
-		w = strings.Trim(w, "`*_,.()[]\"'")
+		w = strings.TrimLeft(strings.Trim(w, "`*_,.()[]\"'"), "-")
 		if len(w) <= 3 {
 			continue
 		}
@@ -148,7 +148,13 @@ func SearchTerms(title string) string {
 	}
 	if len(out) == 0 {
 		// Only short words: keep them all, on one line (found by FuzzSearchTerms).
-		return strings.Join(strings.Fields(s), " ")
+		var short []string
+		for _, w := range strings.Fields(s) {
+			if w = strings.TrimLeft(w, "-"); w != "" {
+				short = append(short, w)
+			}
+		}
+		return strings.Join(short, " ")
 	}
 	return strings.Join(out, " ")
 }

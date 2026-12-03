@@ -193,6 +193,9 @@ func FuzzSearchTerms(f *testing.F) {
 		if strings.Contains(got, ":") {
 			t.Fatalf("SearchTerms(%q) = %q, which GitHub reads as a qualifier", title, got)
 		}
+		if strings.HasPrefix(got, "-") || strings.Contains(got, " -") {
+			t.Fatalf("SearchTerms(%q) = %q, a word that starts with - is a search exclusion", title, got)
+		}
 		if strings.IndexFunc(got, func(r rune) bool { return r == '\n' || r == '\r' }) >= 0 {
 			t.Fatalf("SearchTerms(%q) = %q, more than one line", title, got)
 		}

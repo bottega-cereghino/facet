@@ -133,6 +133,9 @@ func newReapCmd() *cobra.Command {
 				return fmt.Errorf("--closed narrows what --reapable would delete; add --reapable")
 			}
 			if reapable {
+				if merged != "" {
+					return fmt.Errorf("--merged-head names the merged commit of one workspace; it takes no --reapable or --force\nfix: drop it, or name one workspace")
+				}
 				if force {
 					return fmt.Errorf("--reapable never forces; to delete a held workspace, name it: facet reap <name> --force")
 				}

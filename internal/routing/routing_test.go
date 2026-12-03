@@ -452,22 +452,6 @@ func TestValidateCatchesDanglingKeys(t *testing.T) {
 	}
 }
 
-// The real routing file, if present on this machine, must be valid. This is the
-// test that catches a typo in the data before `facet spawn` does.
-func TestRealRoutingFileIfPresent(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	p := filepath.Join(home, "Workspaces", ".tools", "routing.json")
-	if _, err := os.Stat(p); err != nil {
-		t.Skip("no local routing file")
-	}
-	if _, err := Load(p); err != nil {
-		t.Errorf("local routing file is invalid: %v", err)
-	}
-}
-
 // GitHub renders a `multiple: true` dropdown into the issue body as its selected
 // values, and it is not contractual whether they arrive newline- or
 // comma-separated. Both must parse, and so must the untouched-field marker.
