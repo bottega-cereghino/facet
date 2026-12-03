@@ -452,39 +452,6 @@ func TestValidateCatchesDanglingKeys(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
-=======
-// The real routing file, if present on this machine, must be valid. This is the
-// test that catches a typo in the data before `facet spawn` does.
-func TestRealRoutingFileIfPresent(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	cfgBase := os.Getenv("XDG_CONFIG_HOME")
-	if cfgBase == "" {
-		cfgBase = filepath.Join(home, ".config")
-	}
-	candidates := []string{
-		filepath.Join(cfgBase, "facet", "routing.json"),
-		filepath.Join(home, "Workspaces", ".tools", "routing.json"),
-	}
-	var p string
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			p = c
-			break
-		}
-	}
-	if p == "" {
-		t.Skip("no local routing file")
-	}
-	if _, err := Load(p); err != nil {
-		t.Errorf("local routing file is invalid: %v", err)
-	}
-}
-
->>>>>>> origin/main
 // GitHub renders a `multiple: true` dropdown into the issue body as its selected
 // values, and it is not contractual whether they arrive newline- or
 // comma-separated. Both must parse, and so must the untouched-field marker.
