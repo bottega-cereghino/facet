@@ -100,7 +100,7 @@ func TestAddLinkRefusesARealDirectoryAtItsName(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Remove(ws, "app"); err != nil {
@@ -309,7 +309,7 @@ func TestSyncContinuesToClonesAfterBadLink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
+	_, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
 	var notLink *fslink.ErrNotALink
 	if !errors.As(err, &notLink) {
 		t.Fatalf("Sync = %v; want ErrNotALink", err)

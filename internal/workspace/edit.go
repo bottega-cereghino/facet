@@ -60,7 +60,7 @@ func New(roots config.Roots, git gitx.Runner, rep Reporter, opt NewOptions, sync
 		_ = os.Remove(ws)
 		return "", err
 	}
-	if err := Sync(roots, ws, git, rep, syncOpt); err != nil {
+	if _, err := Sync(roots, ws, git, rep, syncOpt); err != nil {
 		return ws, err
 	}
 	return ws, nil
@@ -94,7 +94,8 @@ func AddClone(roots config.Roots, ws string, git gitx.Runner, rep Reporter,
 		if err := m.Write(ws); err != nil {
 			return err
 		}
-		return syncLocked(roots, ws, git, rep, syncOpt)
+		_, err = syncLocked(roots, ws, git, rep, syncOpt)
+		return err
 	})
 }
 
@@ -132,7 +133,8 @@ func AddLink(roots config.Roots, ws string, git gitx.Runner, rep Reporter,
 				syncOpt.Bootstrap = true // we know where it lives; fetch it
 			}
 		}
-		return syncLocked(roots, ws, git, rep, syncOpt)
+		_, err = syncLocked(roots, ws, git, rep, syncOpt)
+		return err
 	})
 }
 
