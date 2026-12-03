@@ -78,3 +78,154 @@ func TestResolveWorkspaceDoesNotWalkUp(t *testing.T) {
 		t.Errorf("ResolveWorkspace(%s) = %s; it resolved somewhere other than the directory it was given", repoDir, got)
 	}
 }
+
+func isolateConfigEnv(t *testing.T) (home, xdg, workspaces string) {
+	t.Helper()
+	tmp := t.TempDir()
+	home = filepath.Join(tmp, "home")
+	xdg = filepath.Join(tmp, "xdg")
+	workspaces = filepath.Join(tmp, "workspaces")
+	for _, d := range []string{home, xdg, workspaces} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("FACET_WORKSPACES", workspaces)
+	t.Setenv("FACET_PROJECTS", filepath.Join(tmp, "projects"))
+	t.Setenv("FACET_MIRRORS", "")
+	t.Setenv("FACET_ROUTING", "")
+	t.Setenv("FACET_KNOWLEDGE", "")
+	return home, xdg, workspaces
+}
+
+func TestLoadDefaultsToXDGConfigHome(t *testing.T) {
+	_, xdg, _ := isolateConfigEnv(t)
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRouting := filepath.Join(xdg, "facet", "routing.json")
+	wantKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	if r.Routing != wantRouting {
+		t.Errorf("Routing = %q, want %q", r.Routing, wantRouting)
+	}
+	if r.Knowledge != wantKnowledge {
+		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
+	}
+	if len(r.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", r.Warnings)
+	}
+}
+
+func TestLoadDefaultsToHomeDotConfigWithoutXDG(t *testing.T) {
+	home, _, _ := isolateConfigEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRouting := filepath.Join(home, ".config", "facet", "routing.json")
+	wantKnowledge := filepath.Join(home, ".config", "facet", "knowledge")
+	if r.Routing != wantRouting {
+		t.Errorf("Routing = %q, want %q", r.Routing, wantRouting)
+	}
+	if r.Knowledge != wantKnowledge {
+		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
+	}
+	if len(r.Warnings) != 0 {
+		t.Errorf("unexpected warnings: %v", r.Warnings)
+	}
+}
+
+func TestLoadFallsBackToLegacyPathsWithFixMessage(t *testing.T) {
+	_, xdg, workspaces := isolateConfigEnv(t)
+
+	oldRouting := filepath.Join(workspaces, ".tools", "routing.json")
+	oldKnowledge := filepath.Join(workspaces, ".knowledge")
+	if err := os.MkdirAll(filepath.Dir(oldRouting), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldRouting, []byte(`{"version":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(oldKnowledge, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if r.Routing != oldRouting {
+		t.Errorf("Routing = %q, want legacy %q", r.Routing, oldRouting)
+	}
+	if r.Knowledge != oldKnowledge {
+		t.Errorf("Knowledge = %q, want legacy %q", r.Knowledge, oldKnowledge)
+	}
+	if len(r.Warnings) != 2 {
+		t.Fatalf("got %d warnings (%v), want 2", len(r.Warnings), r.Warnings)
+	}
+
+	newRouting := filepath.Join(xdg, "facet", "routing.json")
+	newKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	if !strings.Contains(r.Warnings[0], "fix:") || !strings.Contains(r.Warnings[0], oldRouting) || !strings.Contains(r.Warnings[0], newRouting) {
+		t.Errorf("routing fallback warning %q does not include fix: move command", r.Warnings[0])
+	}
+	if !strings.Contains(r.Warnings[1], "fix:") || !strings.Contains(r.Warnings[1], oldKnowledge) || !strings.Contains(r.Warnings[1], newKnowledge) {
+		t.Errorf("knowledge fallback warning %q does not include fix: move command", r.Warnings[1])
+	}
+}
+
+func TestLoadPrefersNewDefaultAndEnvOverrides(t *testing.T) {
+	_, xdg, workspaces := isolateConfigEnv(t)
+
+	// Create both legacy and new defaults; new must win without warning.
+	oldRouting := filepath.Join(workspaces, ".tools", "routing.json")
+	newRouting := filepath.Join(xdg, "facet", "routing.json")
+	for _, p := range []string{oldRouting, newRouting} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"version":1}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldKnowledge := filepath.Join(workspaces, ".knowledge")
+	newKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	for _, d := range []string{oldKnowledge, newKnowledge} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if r.Routing != newRouting || r.Knowledge != newKnowledge {
+		t.Errorf("got (%q, %q), want new defaults (%q, %q)", r.Routing, r.Knowledge, newRouting, newKnowledge)
+	}
+	if len(r.Warnings) != 0 {
+		t.Errorf("unexpected warnings when new defaults exist: %v", r.Warnings)
+	}
+
+	// Explicit env vars override everything, with no warnings.
+	customRouting := filepath.Join(t.TempDir(), "custom-routing.json")
+	customKnowledge := filepath.Join(t.TempDir(), "custom-knowledge")
+	t.Setenv("FACET_ROUTING", customRouting)
+	t.Setenv("FACET_KNOWLEDGE", customKnowledge)
+	r, err = Load()
+	if err != nil {
+		t.Fatalf("Load with overrides: %v", err)
+	}
+	if r.Routing != customRouting || r.Knowledge != customKnowledge {
+		t.Errorf("got (%q, %q), want overrides (%q, %q)", r.Routing, r.Knowledge, customRouting, customKnowledge)
+	}
+	if len(r.Warnings) != 0 {
+		t.Errorf("unexpected warnings with env overrides: %v", r.Warnings)
+	}
+}

@@ -52,7 +52,10 @@ func newQueueCmd() *cobra.Command {
 			"arguments are expanded with the issue about to start. {workspace} is empty,\n" +
 			"because the gate runs before a workspace is spawned, and {prompt} is not\n" +
 			"substituted. A non-zero exit waits and tries later. When the hold file\n" +
-			"exists, it starts nothing and stops; an agent already running is left to finish.\n\n" +
+			"exists, it starts nothing. An agent already running is left to finish: until\n" +
+			"then the queue keeps writing its heartbeat and carries on if the file is\n" +
+			"removed. With no run going it stops. Every agent run and fix run has\n" +
+			"PAGER, GH_PAGER and GIT_PAGER set to cat.\n\n" +
 			"--dry-run prints the runs the next starts would take, up to max, and does\n" +
 			"not spawn a workspace or start an agent. It runs the gate, so a gate that\n" +
 			"would refuse a start is reported instead of a start. It also applies cap,\n" +

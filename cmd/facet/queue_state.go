@@ -36,6 +36,9 @@ type queueState struct {
 	// no pull request and kept the queue label. It lives here so a restart
 	// does not reset it.
 	NoPR map[string]*noPRRecord `json:"no_pr,omitempty"`
+	// Failed records issues the queue blocked after repeated agent or spawn
+	// failures, cleared when the issue is started again.
+	Failed map[string]bool `json:"failed,omitempty"`
 }
 
 // noPRRecord is one issue's count of exits without a pull request. Blocked
@@ -54,6 +57,7 @@ type noPRRecord struct {
 // again. Next is when another try is allowed. Stopped means five refusals
 // of this head, and the queue is not trying that merge again.
 type mergeHold struct {
+	Issue   string    `json:"issue,omitempty"`
 	Head    string    `json:"head"`
 	Checks  string    `json:"checks"`
 	Count   int       `json:"count"`
@@ -104,6 +108,7 @@ func newQueueState() *queueState {
 		Active:   map[string]int{},
 		ActiveAt: map[string]time.Time{},
 		NoPR:     map[string]*noPRRecord{},
+		Failed:   map[string]bool{},
 	}
 }
 
@@ -142,6 +147,9 @@ func loadQueueState(path string) (*queueState, error) {
 	}
 	if st.Active == nil {
 		st.Active = map[string]int{}
+	}
+	if st.Failed == nil {
+		st.Failed = map[string]bool{}
 	}
 	return st, nil
 }

@@ -151,9 +151,13 @@ func runArgv(ctx context.Context, dir string, argv []string) error {
 }
 
 // queueRunEnv is set in the environment of every agent run and fix run the
-// queue starts, so a tool the agent starts can tell it runs inside one: a
-// watcher that would outlive the run ends with it instead.
-const queueRunEnv = "FACET_QUEUE_RUN=1"
+// queue starts. FACET_QUEUE_RUN lets a tool the agent starts tell it runs
+// inside one: a watcher that would outlive the run ends with it instead. The
+// pagers are cat because an agent may run its commands in a pseudo-terminal,
+// where git or gh would open a pager that waits for a key nobody presses.
+func queueRunEnv() []string {
+	return []string{"FACET_QUEUE_RUN=1", "PAGER=cat", "GH_PAGER=cat", "GIT_PAGER=cat"}
+}
 
 // runArgvTracked is runArgv with env added to the queue's own environment,
 // a later entry winning over an inherited one of the same name, and
@@ -208,7 +212,7 @@ func (r *queueRunner) runAgent(ctx context.Context, dir string, argv []string, o
 	if r.env.run != nil {
 		return r.env.run(ctx, dir, argv)
 	}
-	return runArgvTracked(ctx, dir, argv, []string{queueRunEnv}, onStart)
+	return runArgvTracked(ctx, dir, argv, queueRunEnv(), onStart)
 }
 
 // gateSkipExit is the gate's exit status for "not this run": a refusal about
@@ -419,6 +423,10 @@ func runQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 		}
 		defer release()
 	}
+	return runQueueLocked(ctx, cfg, env)
+}
+
+func runQueueLocked(ctx context.Context, cfg queueConfig, env queueEnv) error {
 	r, err := newQueueRunner(cfg, env, false)
 	if err != nil {
 		return err
@@ -444,7 +452,11 @@ func (r *queueRunner) loop(ctx context.Context) error {
 
 // tick starts at most one agent, or waits. stop means the queue should exit.
 func (r *queueRunner) tick(ctx context.Context) (bool, error) {
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		if next == queueWaits {
+			r.pause(ctx)
+			return false, nil
+		}
 		return true, err
 	}
 	r.writeHeartbeat()
@@ -542,31 +554,64 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		r.pause(ctx)
 		return false, nil
 	}
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
-		return true, err
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		// A hold that appeared during the gate is waited out by the next tick.
+		return next == queueStops, err
 	}
 	r.start(ctx, run, r.pickRooms)
 	return false, nil
 }
 
-func (r *queueRunner) finishIfStopped(ctx context.Context) (bool, error) {
+// queueStep is what a tick may do after looking at the context and the hold
+// files.
+type queueStep int
+
+const (
+	// queueGoesOn: nothing stops the queue.
+	queueGoesOn queueStep = iota
+	// queueWaits: start nothing, stay in the loop and look again.
+	queueWaits
+	// queueStops: leave the loop.
+	queueStops
+)
+
+// nextStep reports what the queue may do now. A hold, or a hold file it
+// cannot look at, stops the queue only once no run is going: leaving the
+// loop waits for every run, and while it waits there is no heartbeat and a
+// removed hold is not seen.
+func (r *queueRunner) nextStep(ctx context.Context) (queueStep, error) {
 	if ctx.Err() != nil {
 		r.logf("queue: stopping")
-		return true, nil
+		return queueStops, nil
 	}
 	held, err := holdFile(r.cfg.Hold)
 	if err != nil {
 		r.setLastError(err.Error())
 		r.writeHeartbeat()
-		return true, err
+		if r.runsGoing() > 0 {
+			r.logf("queue: %v; starting nothing while runs are going", err)
+			return queueWaits, nil
+		}
+		return queueStops, err
 	}
 	r.recordHold(held)
-	if held != "" {
-		r.writeHeartbeat()
-		r.logf("queue: hold file %s exists; starting nothing", held)
-		return true, nil
+	if held == "" {
+		return queueGoesOn, nil
 	}
-	return false, nil
+	r.writeHeartbeat()
+	if n := r.runsGoing(); n > 0 {
+		r.logf("queue: hold file %s exists; starting nothing while %d run(s) finish", held, n)
+		return queueWaits, nil
+	}
+	r.logf("queue: hold file %s exists; starting nothing", held)
+	return queueStops, nil
+}
+
+// runsGoing is how many agent runs and fix runs have not ended.
+func (r *queueRunner) runsGoing() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
 }
 
 // holdFile returns the first of paths that exists, or "" when none does.
@@ -646,11 +691,13 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 		for _, iss := range hit {
 			skip[iss.key()] = true
 			pr, _ := r.openPRFor(iss)
-			r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
 			why := "open pull request from " + pr.HeadRefName
 			if pr.Number != 0 {
 				why = fmt.Sprintf("open pull request #%d from %s", pr.Number, pr.HeadRefName)
 			}
+			r.noteOnce(iss.key()+" openpr", why, func() {
+				r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
+			})
 			r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), r.laneFor(iss), "skip", why)
 		}
 	}
@@ -1036,11 +1083,11 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	ws, err := r.env.spawn(iss.Repo, iss.Issue.Number)
 	if err != nil {
-		r.setLastError(err.Error())
-		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if ctx.Err() != nil {
 			return
 		}
+		r.setLastError(err.Error())
+		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if spawnErrorMayPass(err) {
 			r.deferAll(run, r.deferRetry)
 			return
@@ -1070,7 +1117,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.noteFallback(iss, from)
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
-	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
+	startedAt := r.env.now()
 	defer r.clearActive(run)
 	defer r.forgetRunListings(run)
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -1087,6 +1134,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	})
 	stopRun()
 	if tokens := <-capped; tokens > 0 && ctx.Err() == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent ended at %d tokens, past the session cap", iss.Repo, iss.Issue.Number, tokens)
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionSessionCap, fmt.Sprintf("%d tokens", tokens))
 		r.handOver(ctx, iss, ws, tokens, tdir)
@@ -1094,6 +1142,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		return
 	}
 	if err == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited, bundle %d", iss.Repo, iss.Issue.Number, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitOK, "exit 0")
 		r.mu.Lock()
@@ -1103,6 +1152,10 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.mu.Unlock()
 		r.markRunDone(run)
 		r.noteNoPR(ctx, run[0])
+		return
+	}
+	if ctx.Err() != nil {
+		r.logf("queue: %s#%d stopped with the queue", iss.Repo, iss.Issue.Number)
 		return
 	}
 	// An ExitError means the process ran and failed. That is a failed try: the
@@ -1117,6 +1170,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		return
 	}
 	if errors.As(err, &exitErr) {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited: %v, bundle %d", iss.Repo, iss.Issue.Number, err, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitFail, firstErrorLine(err.Error()))
 		r.failRun(ctx, run, "the agent failed: "+firstErrorLine(err.Error()))
@@ -1124,9 +1178,6 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	r.setLastError(err.Error())
 	r.logf("queue: %s#%d did not start: %v", iss.Repo, iss.Issue.Number, err)
-	if ctx.Err() != nil {
-		return
-	}
 	r.deferAll(run, r.deferRetry)
 }
 
