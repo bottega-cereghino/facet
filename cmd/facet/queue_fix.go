@@ -555,6 +555,7 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 	startedAt := r.env.now()
 	defer r.clearActive([]queuedIssue{job.iss})
 	defer r.forgetRunListings([]queuedIssue{job.iss})
+	defer r.cleanBuildOutput(ws, k)
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive([]queuedIssue{job.iss}, pid)
 	})
