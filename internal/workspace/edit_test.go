@@ -318,3 +318,35 @@ func TestSyncContinuesToClonesAfterBadLink(t *testing.T) {
 		t.Errorf("clone was not created after a bad link: %v", statErr)
 	}
 }
+
+// New must refuse names that escape the workspaces root or use the iss-*
+// prefix that restore skips, and must never leave an empty directory behind
+// when manifest validation refuses.
+func TestNewRefusesInvalidNamesAndLeavesNoEmptyDir(t *testing.T) {
+	t.Parallel()
+	roots, _, origin := setup(t)
+
+	for _, bad := range []string{"../escape", ".", "..", "a/b", "/abs", "iss-123"} {
+		if ws, err := New(roots, gitx.Git{}, quiet(), NewOptions{Name: bad}, SyncOptions{}); err == nil {
+			t.Errorf("New(%q) succeeded (%s); want refusal", bad, ws)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(roots.Workspaces), "escape")); !os.IsNotExist(err) {
+		t.Errorf("New(../escape) created a directory outside the workspaces root")
+	}
+	if _, err := os.Stat(filepath.Join(roots.Workspaces, "iss-123")); !os.IsNotExist(err) {
+		t.Errorf("New(iss-123) created a directory")
+	}
+
+	// Same name as both clone and link fails manifest.Validate; must leave no empty dir.
+	if _, err := New(roots, gitx.Git{}, quiet(), NewOptions{
+		Name:   "broken",
+		Clones: map[string]string{"app": origin},
+		Links:  map[string]string{"app": "proj"},
+	}, SyncOptions{}); err == nil {
+		t.Fatal("New accepted a manifest with app as both clone and link")
+	}
+	if _, err := os.Stat(filepath.Join(roots.Workspaces, "broken")); !os.IsNotExist(err) {
+		t.Errorf("New left an empty directory behind when refused")
+	}
+}

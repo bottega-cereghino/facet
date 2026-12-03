@@ -1,9 +1,11 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/bottega-cereghino/facet/internal/config"
 	"github.com/bottega-cereghino/facet/internal/fslink"
@@ -28,12 +30,11 @@ func New(roots config.Roots, git gitx.Runner, rep Reporter, opt NewOptions, sync
 	if opt.Name == "" {
 		return "", fmt.Errorf("a workspace needs a name")
 	}
-	ws := filepath.Join(roots.Workspaces, opt.Name)
-	if _, err := os.Stat(ws); err == nil {
-		return "", fmt.Errorf("%s already exists", ws)
+	if opt.Name == "." || opt.Name == ".." || strings.ContainsAny(opt.Name, `/\`) {
+		return "", fmt.Errorf("workspace name %q must be a single directory name under %s\nfix: pick a name without path separators, such as \"demo\"", opt.Name, roots.Workspaces)
 	}
-	if err := os.MkdirAll(ws, 0o777); err != nil {
-		return "", err
+	if strings.HasPrefix(opt.Name, config.IssuePrefix) {
+		return "", fmt.Errorf("workspace name %q starts with %q, which is reserved for ephemeral issue workspaces that `facet restore` skips\nfix: pick a name without the %q prefix, or use `facet spawn` for an issue workspace", opt.Name, config.IssuePrefix, config.IssuePrefix)
 	}
 	m := &manifest.Manifest{
 		Name:        opt.Name,
@@ -42,7 +43,21 @@ func New(roots config.Roots, git gitx.Runner, rep Reporter, opt NewOptions, sync
 		Clones:      opt.Clones,
 		Transient:   opt.Transient,
 	}
+	if err := m.Validate(); err != nil {
+		return "", err
+	}
+	ws := filepath.Join(roots.Workspaces, opt.Name)
+	if err := os.MkdirAll(roots.Workspaces, 0o777); err != nil {
+		return "", err
+	}
+	if err := os.Mkdir(ws, 0o777); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("%s already exists", ws)
+		}
+		return "", err
+	}
 	if err := m.Write(ws); err != nil {
+		_ = os.Remove(ws)
 		return "", err
 	}
 	if err := Sync(roots, ws, git, rep, syncOpt); err != nil {

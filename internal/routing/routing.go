@@ -139,8 +139,15 @@ func Load(path string) (*Routing, error) {
 	return &r, nil
 }
 
-// Validate catches a routing file that names repos it never defines.
+// Validate catches a routing file that names repos it never defines or gives a
+// repo an invalid clone directory name.
 func (r *Routing) Validate() error {
+	for _, key := range sortedKeys(r.Repos) {
+		d := r.Repos[key].Dir
+		if d == "" || d == "." || d == ".." || strings.ContainsAny(d, `/\`) {
+			return fmt.Errorf("repos[%q].dir = %q must be a single directory name\nfix: set it to a plain folder name such as %q", key, d, key)
+		}
+	}
 	known := func(key string) bool { _, ok := r.Repos[key]; return ok }
 	for owner, key := range r.OwnerRepoToKey {
 		if !known(key) {

@@ -80,9 +80,18 @@ func FuzzUpsertScope(f *testing.F) {
 			repos = append(repos, other)
 		}
 
-		out, _ := UpsertScope(body, repos)
-		again, changed := UpsertScope(out, repos)
-		if changed || again != out {
+		out, changed, err := UpsertScope(body, repos)
+		if err != nil {
+			if changed || out != body {
+				t.Fatalf("UpsertScope returned an error yet modified the body\nerr: %v\nbody: %q\nout: %q", err, body, out)
+			}
+			return
+		}
+		again, changedAgain, err := UpsertScope(out, repos)
+		if err != nil {
+			t.Fatalf("a second UpsertScope failed: %v\nbody: %q\nonce: %q", err, body, out)
+		}
+		if changedAgain || again != out {
 			t.Fatalf("a second UpsertScope changed the body\nbody: %q\nonce: %q\ntwice: %q", body, out, again)
 		}
 		if got := r.scopeField(stripFences(out)); !reflect.DeepEqual(got, repos) {

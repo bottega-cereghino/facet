@@ -709,3 +709,19 @@ func TestStripFencesKeepsOffsetsInACRLFBody(t *testing.T) {
 		t.Errorf("text outside the fence moved or changed: %q", got)
 	}
 }
+
+// Routing dir values become clone directory names inside a workspace; invalid
+// ones must be refused when routing loads, not after a branch and directory
+// have been created.
+func TestValidateRefusesBadRepoDir(t *testing.T) {
+	for _, dir := range []string{"", ".", "..", "../escape", "a/b", `a\b`} {
+		r := &Routing{
+			Repos: map[string]Repo{
+				"app": {Dir: dir, URL: "git@example.com:o/app.git"},
+			},
+		}
+		if err := r.Validate(); err == nil {
+			t.Errorf("Validate accepted repo dir %q", dir)
+		}
+	}
+}
