@@ -6,6 +6,13 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.27.0](https://github.com/bottega-cereghino/facet/compare/v0.26.0...v0.27.0) (2026-12-03)
+
+
+### Added
+
+* **config:** default routing and knowledge to XDG config dir ([#631](https://github.com/bottega-cereghino/facet/issues/631)) ([2e49fd0](https://github.com/bottega-cereghino/facet/commit/2e49fd07a4edd0d7bd6ebbf1f911fd5f09a90a2b))
+
 ## [0.26.0](https://github.com/bottega-cereghino/facet/compare/v0.25.0...v0.26.0) (2026-12-02)
 
 
