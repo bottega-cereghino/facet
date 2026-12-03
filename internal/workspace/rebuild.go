@@ -1,8 +1,13 @@
 package workspace
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -136,4 +141,207 @@ func keptUnbuilt(clone, rel string, r regenDir) string {
 			clone, rel, orList(r.from))
 	}
 	return fmt.Sprintf("%s/%s has no %s tracked beside it, so nothing rebuilds it", clone, rel, orList(r.from))
+}
+
+// BuildDir is one rebuildable build-output directory removed by
+// CleanBuildOutput.
+type BuildDir struct {
+	Rel   string // slash-separated path relative to the workspace
+	Path  string // absolute path that was removed
+	Bytes int64  // disk bytes freed by removing it
+}
+
+// BuildCleanResult reports what CleanBuildOutput removed or why it skipped
+// cleaning the workspace.
+type BuildCleanResult struct {
+	Removed []BuildDir
+	Bytes   int64
+	Skipped []string // non-empty when something still uses the workspace
+}
+
+// CleanBuildOutput deletes rebuildable, git-ignored build output inside ws
+// after an agent run ends, keeping source, git, and anything the workspace is
+// the only copy of. A folder goes only if:
+//   - it is target/ beside Cargo.toml, node_modules/ beside package.json,
+//     .venv*/ with pyvenv.cfg beside a Python manifest, or dist/ or build/
+//     beside a package.json with a "build" script;
+//   - git ignores it, tracks nothing in it, and it holds no repository (.git);
+//   - no process, tmux session/pane, or launchd job uses ws.
+//
+// Symlinks are never followed.
+func CleanBuildOutput(ws string, git gitx.Runner, live LiveChecker) (BuildCleanResult, error) {
+	if ws == "" {
+		return BuildCleanResult{}, nil
+	}
+	fi, err := os.Lstat(ws)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return BuildCleanResult{}, nil
+		}
+		return BuildCleanResult{}, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return BuildCleanResult{}, nil
+	}
+	candidates := findRebuildableBuildDirs(ws, git)
+	if len(candidates) == 0 {
+		return BuildCleanResult{}, nil
+	}
+	if held := liveHolders(ws, live); len(held) > 0 {
+		return BuildCleanResult{Skipped: held}, nil
+	}
+	var res BuildCleanResult
+	var errs []error
+	for _, rel := range candidates {
+		full := filepath.Join(ws, filepath.FromSlash(rel))
+		n := freedBytes(full)
+		gone, err := removeUnderWorkspace(ws, rel)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", rel, err))
+			continue
+		}
+		if gone {
+			res.Removed = append(res.Removed, BuildDir{Rel: rel, Path: full, Bytes: n})
+			res.Bytes += n
+		}
+	}
+	return res, errors.Join(errs...)
+}
+
+func findRebuildableBuildDirs(ws string, git gitx.Runner) []string {
+	var found []string
+	_ = filepath.WalkDir(ws, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() || p == ws {
+			return nil
+		}
+		name := d.Name()
+		if strings.EqualFold(name, ".git") {
+			return filepath.SkipDir
+		}
+		if !isBuildCandidateName(name) {
+			return nil
+		}
+		if isRebuildableBuildDir(git, p) {
+			if rel, err := filepath.Rel(ws, p); err == nil {
+				found = append(found, filepath.ToSlash(rel))
+			}
+		}
+		return filepath.SkipDir
+	})
+	return found
+}
+
+func isBuildCandidateName(name string) bool {
+	switch name {
+	case "target", "node_modules", "dist", "build":
+		return true
+	default:
+		return strings.HasPrefix(name, ".venv")
+	}
+}
+
+func isRebuildableBuildDir(git gitx.Runner, dir string) bool {
+	parent := filepath.Dir(dir)
+	name := filepath.Base(dir)
+	if !hasBuildManifest(dir, parent, name) {
+		return false
+	}
+	ignored, err := git.Run(parent, nil, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", "--", name)
+	if err != nil || !slices.Contains(strings.Split(ignored, "\x00"), name+"/") {
+		return false
+	}
+	tracked, err := git.Run(parent, nil, "ls-files", "-z", "--", name)
+	if err != nil || tracked != "" {
+		return false
+	}
+	if _, held := holdsRepository(dir); held {
+		return false
+	}
+	return true
+}
+
+func hasBuildManifest(dir, parent, name string) bool {
+	switch {
+	case name == "target":
+		return isRegularFile(filepath.Join(parent, "Cargo.toml"))
+	case name == "node_modules":
+		return isRegularFile(filepath.Join(parent, "package.json"))
+	case strings.HasPrefix(name, ".venv"):
+		return isRegularFile(filepath.Join(dir, "pyvenv.cfg")) && hasPythonManifest(parent)
+	case name == "dist" || name == "build":
+		return hasPackageBuildScript(filepath.Join(parent, "package.json"))
+	default:
+		return false
+	}
+}
+
+func hasPythonManifest(dir string) bool {
+	for _, name := range []string{"pyproject.toml", "uv.lock", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"} {
+		if isRegularFile(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if ok, _ := path.Match("requirements*.txt", e.Name()); ok && isRegularFile(filepath.Join(dir, e.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPackageBuildScript(pkgPath string) bool {
+	data, err := os.ReadFile(pkgPath)
+	if err != nil {
+		return false
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return false
+	}
+	return strings.TrimSpace(pkg.Scripts["build"]) != ""
+}
+
+func isRegularFile(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// removeUnderWorkspace deletes rel inside ws after verifying no step from ws
+// down is a symlink and the target is still a directory.
+func removeUnderWorkspace(ws, rel string) (bool, error) {
+	p := ws
+	if fi, err := os.Lstat(p); err != nil {
+		return false, nil
+	} else if fi.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("%s is now a symlink; left alone", p)
+	}
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false, fmt.Errorf("refusing the path %q", rel)
+		}
+		p = filepath.Join(p, seg)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return false, nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return false, fmt.Errorf("%s is now a symlink; left alone", p)
+		}
+		if !fi.IsDir() {
+			return false, nil
+		}
+	}
+	if err := os.RemoveAll(p); err != nil {
+		return false, err
+	}
+	return true, nil
 }
