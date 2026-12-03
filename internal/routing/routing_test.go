@@ -459,8 +459,22 @@ func TestRealRoutingFileIfPresent(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	p := filepath.Join(home, "Workspaces", ".tools", "routing.json")
-	if _, err := os.Stat(p); err != nil {
+	cfgBase := os.Getenv("XDG_CONFIG_HOME")
+	if cfgBase == "" {
+		cfgBase = filepath.Join(home, ".config")
+	}
+	candidates := []string{
+		filepath.Join(cfgBase, "facet", "routing.json"),
+		filepath.Join(home, "Workspaces", ".tools", "routing.json"),
+	}
+	var p string
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			p = c
+			break
+		}
+	}
+	if p == "" {
 		t.Skip("no local routing file")
 	}
 	if _, err := Load(p); err != nil {

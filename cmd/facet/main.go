@@ -69,11 +69,23 @@ func main() {
 	}
 }
 
-// loadRoots fills the package-level roots from the configuration.
+// loadRoots fills the package-level roots from the configuration and prints
+// each fallback warning at most once per process.
+var warnedConfig = map[string]bool{}
+
 func loadRoots() error {
 	var err error
 	roots, err = config.Load()
-	return err
+	if err != nil {
+		return err
+	}
+	for _, w := range roots.Warnings {
+		if !warnedConfig[w] {
+			warnedConfig[w] = true
+			_, _ = fmt.Fprintln(os.Stderr, "facet:", w)
+		}
+	}
+	return nil
 }
 
 // newVersionCmd prints the build version. It overrides the root's config-loading

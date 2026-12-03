@@ -208,7 +208,7 @@ applied one must not look the same. `--dry-run` prints it and creates nothing.
 
 A GitHub issue has no "in progress" state — it is open or closed. "In progress" is
 an option on the **Status** field of a Projects v2 board, and it belongs to the
-board *item*, not to the issue. So give `.tools/routing.json` a board to drive, and
+board *item*, not to the issue. So give `routing.json` (`~/.config/facet/routing.json`, or `$FACET_ROUTING`) a board to drive, and
 `facet spawn` puts the issue on it and sets the field once the workspace is real:
 
 ```json
@@ -1254,13 +1254,20 @@ warning, because every clone's origin is the forge.
 ## Design
 
 **`facet` knows nothing about your organisation.** Which repositories a label
-implies and what hazards an area carries are *data*, read from your workspaces
-root:
+implies and what hazards an area carries are *data*, read from facet's own
+config directory (`$XDG_CONFIG_HOME/facet`, defaulting to `~/.config/facet`,
+overridable with `FACET_ROUTING` and `FACET_KNOWLEDGE`):
 
 | File | What it holds |
 | --- | --- |
-| `.tools/routing.json` | the repo table, the label → repos prior, and the project board |
-| `.knowledge/area-*.md` | durable hazards, inlined into a spawned workspace |
+| `routing.json` | the repo table, the label → repos prior, and the project board |
+| `knowledge/area-*.md` | durable hazards, inlined into a spawned workspace |
+
+Two helper scripts keep `routing.json` consistent: `scripts/gen-owner-map.py`
+regenerates `ownerRepoToKey` from each repository's `repos[].url`, and
+`scripts/check-routing-parity.sh` verifies that `areaMap` covers every routed
+repository and that `ownerRepoToKey` has not drifted. Both default to
+`$FACET_ROUTING` or `${XDG_CONFIG_HOME:-$HOME/.config}/facet/routing.json`.
 
 A knowledge fragment holds **invariants only** — things true about a system
 whichever issue you happen to be working on. Status, phase and "as of" notes belong

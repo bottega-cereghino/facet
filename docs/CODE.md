@@ -47,6 +47,14 @@ of `os` and `internal/ghx` are recorded in `known-violations.json` and must be
 removed from that list as the imports go away. Go rejects import cycles while
 loading the package graph, and the same check makes that part of `make check`.
 
+At runtime, `internal/config` resolves the user's routing table and knowledge
+fragments from `$XDG_CONFIG_HOME/facet/routing.json` and
+`$XDG_CONFIG_HOME/facet/knowledge` (defaulting to `~/.config/facet/…`,
+overridden by `FACET_ROUTING` and `FACET_KNOWLEDGE`) rather than inside the
+workspaces root. `scripts/gen-owner-map.py` and
+`scripts/check-routing-parity.sh` keep `ownerRepoToKey` and `areaMap` in step
+with `repos`.
+
 ### Where shared helpers live
 
 When the same idea is written twice, it gets one definition and one owner. Where

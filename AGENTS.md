@@ -23,6 +23,8 @@ reasons. Read the section of CODE.md you are about to touch.
 | `scripts/release_ship_test.go` | tests `release.sh ship` against fake tools in a temporary install root |
 | `scripts/release/` | `package.json` and `package-lock.json` pinning the release-please the script runs |
 | `scripts/test-change.sh` | the `test-change` check: does a PR weaken the tests |
+| `scripts/gen-owner-map.py` | regenerates `routing.json`'s `ownerRepoToKey` from `repos[].url` |
+| `scripts/check-routing-parity.sh` | checks `routing.json`'s `areaMap` and `ownerRepoToKey` against `repos` |
 | `scripts/gofmt-on-write.sh` | the PostToolUse hook in `.claude/settings.json`: gofmt a Go file after an agent writes it |
 
 Code moves to `internal/` when a second caller needs it, not before.
@@ -102,7 +104,9 @@ runs (`brew install shfmt`).
   a test that silently skips its subject is not.
 - **Never point a test or a manual run at the real roots.** facet reads
   `FACET_WORKSPACES` (default `~/Workspaces`), `FACET_PROJECTS`
-  (`~/Projects`), `FACET_MIRRORS`, `FACET_ROUTING` and `FACET_KNOWLEDGE`.
+  (`~/Projects`), `FACET_MIRRORS`, `FACET_ROUTING`
+  (`$XDG_CONFIG_HOME/facet/routing.json`, default `~/.config/facet/routing.json`)
+  and `FACET_KNOWLEDGE` (`.../facet/knowledge`).
   Set them to a temp directory when you try a command.
 - **`sync` never touches an existing clone, and `reap` refuses while work
   could be lost.** These guarantees are listed in the README section
