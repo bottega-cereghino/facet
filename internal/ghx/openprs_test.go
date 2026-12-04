@@ -31,7 +31,7 @@ func TestOpenPRsListsEachOpenPullRequestWithItsChecks(t *testing.T) {
 		t.Fatalf("second = %+v", p)
 	}
 	want := []string{"pr", "list", "--repo", "acme/widgets", "--state", "open", "--limit", "1000",
-		"--json", "number,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,createdAt,author,body,mergeable,mergeStateStatus,statusCheckRollup"}
+		"--json", "number,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,createdAt,author,body,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest"}
 	if strings.Join(args(), "\x00") != strings.Join(want, "\x00") {
 		t.Errorf("gh args = %q\nwant %q", args(), want)
 	}

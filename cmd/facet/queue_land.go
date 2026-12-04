@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 // maxMergeRefusals is how many times GitHub may refuse the same head before
@@ -33,6 +34,9 @@ const maxMergeBackoff = time.Hour
 // At most one pull request per repository is merged per round. When
 // serialize is configured, at most one open queue pull request touching a
 // shared file lands at a time per repository, oldest first.
+//
+// With manualMerge, a pull request that changes one of its paths, or whose
+// changed files cannot all be listed, is never merged here.
 //
 // A draft is not landed, and neither is a pull request with no checks: no
 // checks cannot tell a pull request without CI from one whose checks have
@@ -60,7 +64,22 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	if r.actedOnListing(key, got.at) {
 		return false
 	}
-	if r.cfg.Serialize != nil {
+	// A pull request left to a person is said once and not merged. It is
+	// still updated when it is behind its base.
+	byItself := true
+	if r.cfg.Manual != nil {
+		if r.touchStop(iss) != "" {
+			return false
+		}
+		byItself = r.mayMergeByItself(iss, pr, got.at)
+		// With auto-merge on, an update could be what lets GitHub merge it;
+		// stopAutoMerge turns that off first.
+		if !byItself && pr.AutoMergeRequest != nil {
+			r.markLanded(key, got.at)
+			return false
+		}
+	}
+	if byItself && r.cfg.Serialize != nil {
 		waiting, err := r.waitSerialized(iss, pr, got)
 		if err != nil {
 			r.markLanded(key, got.at)
@@ -88,6 +107,10 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 			return false
 		}
 		return r.updatePR(iss, pr)
+	}
+	if !byItself {
+		r.markLanded(key, got.at)
+		return false
 	}
 	if mergedRepo[iss.Repo] {
 		return false
@@ -199,6 +222,165 @@ func (r *queueRunner) clearFailure(holds map[string]*retryHold, key string) {
 	r.mu.Unlock()
 }
 
+// decisionManual is the decision log row for a pull request the queue
+// leaves for a person to merge.
+const decisionManual = "manual"
+
+// mayMergeByItself reports whether the queue may merge pr: none of its
+// changed files matches manualMerge. It fails closed: a list that cannot be
+// read, or is not complete, is not a yes. A pull request it holds gets one
+// comment that says why and who merges it.
+func (r *queueRunner) mayMergeByItself(iss queuedIssue, pr ghx.OpenPR, listed time.Time) bool {
+	if r.cfg.Manual == nil {
+		return true
+	}
+	v, ok := r.manualVerdictFor(iss, pr, listed)
+	if !ok {
+		return false
+	}
+	if !v.Holds() {
+		return true
+	}
+	r.sayManual(iss, pr, v)
+	return false
+}
+
+// manualVerdictFor reads pr's changed files and matches them. A holding
+// answer is kept for as long as the head and the base are the same, and
+// one that holds nothing for the listing it was read for. ok is false when
+// the files cannot be read; they are read again after a growing wait.
+func (r *queueRunner) manualVerdictFor(iss queuedIssue, pr ghx.OpenPR, listed time.Time) (mergehold.Verdict, bool) {
+	key := landKey(iss.Repo, pr.Number)
+	r.mu.Lock()
+	v, cached := r.manualSeen[key]
+	r.mu.Unlock()
+	if cached && v.Head == pr.HeadRefOid && v.Base == pr.BaseRefName && (v.Holds() || v.Listed.Equal(listed)) {
+		return v, true
+	}
+	if r.env.changedFiles == nil {
+		r.noteOnce(key+" manual", "missing", func() {
+			r.logf("queue: %s PR #%d: cannot list changed files; not merging", iss.key(), pr.Number)
+		})
+		return mergehold.Verdict{}, false
+	}
+	if !r.mayRetry(r.manualReadHolds, key, pr.HeadRefOid) {
+		return mergehold.Verdict{}, false
+	}
+	v = mergehold.Verdict{Head: pr.HeadRefOid, Base: pr.BaseRefName, Listed: listed}
+	files, err := r.env.changedFiles(iss.Repo, pr.Number, pr.BaseRefName, pr.HeadRefOid)
+	switch {
+	case errors.Is(err, ghx.ErrFilesIncomplete):
+		v.Incomplete = true
+	case err != nil:
+		wait := r.noteFailure(r.manualReadHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: list changed files: %v; not merging, reading again after %s", iss.key(), pr.Number, err, wait)
+		return mergehold.Verdict{}, false
+	}
+	// An incomplete list still names what it does show.
+	v.Files = r.cfg.Manual.Rule(iss.Repo).Matches(files)
+	r.clearFailure(r.manualReadHolds, key)
+	r.mu.Lock()
+	r.manualSeen[key] = v
+	r.mu.Unlock()
+	return v, true
+}
+
+// heldForManual reports whether the queue already found that pr, at this
+// head, waits for a person.
+func (r *queueRunner) heldForManual(repo string, pr ghx.OpenPR) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.manualSeen[landKey(repo, pr.Number)]
+	return ok && v.Head == pr.HeadRefOid && v.Base == pr.BaseRefName && v.Holds()
+}
+
+// manualHolds reports whether pr, whose listed files are files, waits for a
+// person.
+func (r *queueRunner) manualHolds(repo string, pr ghx.OpenPR, files []string) bool {
+	if r.cfg.Manual == nil {
+		return false
+	}
+	return r.heldForManual(repo, pr) || len(r.cfg.Manual.Rule(repo).Matches(files)) > 0
+}
+
+// sayManual comments on the pull request, once, which files hold it and who
+// merges it. It comments again only for a file it has not named. It adds no
+// label and starts nothing. A comment that fails is tried again after a
+// growing wait.
+func (r *queueRunner) sayManual(iss queuedIssue, pr ghx.OpenPR, v mergehold.Verdict) {
+	key := landKey(iss.Repo, pr.Number)
+	r.mu.Lock()
+	said := r.state != nil && r.state.Manual[key] != nil && r.state.Manual[key].Covers(v)
+	r.mu.Unlock()
+	if said {
+		return
+	}
+	who := r.cfg.Manual.Rule(iss.Repo).Who
+	why := v.Why()
+	if r.dry {
+		r.noteOnce(key+" manual", pr.HeadRefOid, func() {
+			r.logf("dry-run: would leave %s PR #%d for %s to merge: %s", iss.key(), pr.Number, who, why)
+		})
+		return
+	}
+	if r.env.comment == nil || r.state == nil {
+		r.noteOnce(key+" manual", pr.HeadRefOid, func() {
+			r.logf("queue: %s PR #%d: left for %s to merge: %s", iss.key(), pr.Number, who, why)
+		})
+		return
+	}
+	if !r.mayRetry(r.manualSayHolds, key, pr.HeadRefOid) {
+		return
+	}
+	if err := r.env.comment(iss.Repo, pr.Number, mergehold.Comment(v, who)); err != nil {
+		wait := r.noteFailure(r.manualSayHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: left for %s to merge; comment: %v; trying again after %s", iss.key(), pr.Number, who, err, wait)
+		return
+	}
+	r.clearFailure(r.manualSayHolds, key)
+	r.mu.Lock()
+	rec := r.state.Manual[key]
+	if rec == nil {
+		rec = &mergehold.Record{}
+		r.state.Manual[key] = rec
+	}
+	rec.Add(v)
+	r.mu.Unlock()
+	r.saveState()
+	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), "land", decisionManual, fmt.Sprintf("PR #%d waits for %s: %s", pr.Number, who, why))
+	r.logf("queue: %s PR #%d: left for %s to merge: %s", iss.key(), pr.Number, who, why)
+}
+
+// stopAutoMerge turns GitHub's auto-merge off on a queue pull request the
+// queue may not merge: left on, GitHub would merge it once its checks pass.
+// A list of files that cannot be read counts as may not.
+func (r *queueRunner) stopAutoMerge(iss queuedIssue, pr ghx.OpenPR, listed time.Time) {
+	if r.cfg.Manual == nil || pr.AutoMergeRequest == nil || r.touchStop(iss) != "" {
+		return
+	}
+	if r.mayMergeByItself(iss, pr, listed) {
+		return
+	}
+	key := landKey(iss.Repo, pr.Number)
+	if r.dry {
+		r.noteOnce(key+" automerge", pr.HeadRefOid, func() {
+			r.logf("dry-run: would turn auto-merge off on %s PR #%d", iss.key(), pr.Number)
+		})
+		return
+	}
+	if r.env.disableAutoMerge == nil || !r.mayRetry(r.autoMergeHolds, key, pr.HeadRefOid) {
+		return
+	}
+	if err := r.env.disableAutoMerge(iss.Repo, pr.Number); err != nil {
+		wait := r.noteFailure(r.autoMergeHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: turn auto-merge off: %v\nfix: turn it off on the pull request; trying again after %s", iss.key(), pr.Number, err, wait)
+		return
+	}
+	r.clearFailure(r.autoMergeHolds, key)
+	r.forgetListing(iss.Repo)
+	r.logf("queue: %s PR #%d: turned auto-merge off", iss.key(), pr.Number)
+}
+
 // mergePR merges a green, up to date pull request with the repository's
 // own method. A merge GitHub refuses is logged, never forced, and retried
 // with a growing wait. It reports whether the pull request was merged (or
@@ -230,6 +412,7 @@ func (r *queueRunner) mergePR(ctx context.Context, iss queuedIssue, pr ghx.OpenP
 	r.mu.Lock()
 	delete(r.state.Fixes, k)
 	delete(r.state.Merges, key)
+	delete(r.state.Manual, key)
 	delete(r.stalls, key)
 	r.mu.Unlock()
 	r.saveState()

@@ -49,6 +49,37 @@
   "serialize": {
     "paths": ["**/*baseline*", "**/config.json", "**/*.lock", "package-lock.json", "go.sum"]
   },
+  "manualMerge": {
+    "paths": [
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "**/CLAUDE.local.md",
+      "**/GEMINI.md",
+      "fleet/rules.md",
+      "fleet/lead.md",
+      "**/.claude/**",
+      "**/.codex/**",
+      "**/.gemini/**",
+      "**/.claude-plugin/**",
+      "**/skills/**",
+      "**/*mcp*.json",
+      "**/hooks/hooks.json",
+      "hooks/**",
+      "**/.githooks/**",
+      "**/.husky/**",
+      "**/*lefthook*",
+      "**/.pre-commit-config.yaml",
+      ".github/workflows/**",
+      ".github/actions/**"
+    ],
+    "who": "a maintainer of the repository",
+    "repos": {
+      "acme/widgets": {
+        "who": "the widgets lead",
+        "paths": ["scripts/format-on-write.sh"]
+      }
+    }
+  },
   "cap": {
     "labels": ["standards", "ci"],
     "share": [1, 3],

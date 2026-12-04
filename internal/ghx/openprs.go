@@ -41,9 +41,17 @@ type OpenPR struct {
 	// MergeStateStatus is GitHub's view of the merge against the base:
 	// BEHIND, BLOCKED, CLEAN, DIRTY, DRAFT, HAS_HOOKS, UNKNOWN or UNSTABLE.
 	MergeStateStatus string `json:"mergeStateStatus"`
+	// AutoMergeRequest is set while GitHub's auto-merge is on for the pull
+	// request.
+	AutoMergeRequest *AutoMergeRequest `json:"autoMergeRequest"`
 	// Checks is every check run and commit status on the head commit, as
 	// GitHub reports them, older runs of the same check included.
 	Checks []CheckRun `json:"statusCheckRollup"`
+}
+
+// AutoMergeRequest is GitHub's record that auto-merge is on.
+type AutoMergeRequest struct {
+	EnabledAt string `json:"enabledAt"`
 }
 
 // CheckRun is one entry of a pull request's statusCheckRollup. A check run
@@ -65,7 +73,7 @@ type CheckRun struct {
 
 // openPRFields is what OpenPRs asks gh for.
 const openPRFields = "number,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,createdAt," +
-	"author,body,mergeable,mergeStateStatus,statusCheckRollup"
+	"author,body,mergeable,mergeStateStatus,statusCheckRollup,autoMergeRequest"
 
 // OpenPRs lists every open pull request in repo with its head branch, its
 // mergeable state and its checks, in one call.

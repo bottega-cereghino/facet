@@ -161,6 +161,7 @@ func (r *queueRunner) scanQueuePRs(ctx context.Context) []*fixJob {
 			r.forgetStarted(iss)
 			continue
 		}
+		r.stopAutoMerge(iss, pr, got.at)
 		r.watchStall(ctx, iss, pr, r.stallReason(iss.Repo, pr, r.alreadyReported(iss, pr)))
 		if job := r.judgeQueuePR(ctx, iss, pr, got, mergedRepo); job != nil {
 			jobs = append(jobs, job)
@@ -355,6 +356,7 @@ func (r *queueRunner) forgetStarted(iss queuedIssue) {
 		// clears it when a pull request opens or the issue closes.
 		delete(r.state.NoPR, k)
 		delete(r.state.Merges, landKey(iss.Repo, s.PR))
+		delete(r.state.Manual, landKey(iss.Repo, s.PR))
 	}
 	if !recent {
 		// The pull request is gone. The cap still counts the run.
@@ -436,7 +438,7 @@ func (r *queueRunner) fixVars(job *fixJob, ws string) map[string]string {
 	vars["base"] = baseName(job.pr)
 	vars["reason"] = job.reason
 	vars["try"] = strconv.Itoa(job.try)
-	vars["prompt"] = expand(r.cfg.Fix.Prompt, vars)
+	vars["prompt"] = expand(r.cfg.Fix.Prompt, vars) + r.cfg.Manual.PromptNote(job.iss.Repo)
 	return vars
 }
 
