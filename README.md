@@ -1144,6 +1144,16 @@ repository is landed: the oldest lands first, and the others wait and are
 logged once (`waits for #<pr>, shared file <path>`). `--dry-run` lists the
 waits.
 
+**Nothing lands while the base branch is red.** The queue reads each
+repository's recent workflow runs on the base branch (`gh run list`, cached
+for a minute). Each workflow is judged by its latest finished run. A run in
+progress does not clear an earlier failure; a cancelled or skipped run is
+passed over for the run before it. While any workflow is red, or the runs
+cannot be read, the queue neither updates nor merges a pull request in that
+repository. It logs the reason once per state (`main is red (...)`). A pull
+request whose issue carries the `fixes-main` label is the exception, so a fix
+can recover a broken base.
+
 | `fix` field | |
 | --- | --- |
 | `command` | the fix run's argument list, with `{prompt}`. Placeholders: those of a start, plus `{pr}` (the number), `{branch}`, `{base}` (the pull request's base branch), `{reason}` (`red: <check> is FAILURE` or `conflicts with <base>`) and `{try}`, from 1. |
