@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 const (
@@ -58,6 +60,9 @@ type queueConfig struct {
 	// Serialize is nil when the config has no serialize block. Landing then
 	// does not serialize on shared files.
 	Serialize *queueSerialize
+	// Manual is nil when the config has no manualMerge block. The queue then
+	// merges any green pull request of its own, whatever it changes.
+	Manual *mergehold.Policy
 	// Cap is nil when the config has no cap block. Standards and CI issues
 	// then start like any other issue.
 	Cap *queueCap
@@ -165,6 +170,7 @@ type queueFile struct {
 	Lanes      *queueLanesFile      `json:"lanes"`
 	Serialize  *queueSerializeFile  `json:"serialize"`
 	Cap        *queueCapFile        `json:"cap"`
+	Manual     *mergehold.File      `json:"manualMerge"`
 	Heartbeat  string               `json:"heartbeat"`
 	Disk       *queueDiskFile       `json:"disk"`
 	Census     string               `json:"census"`
@@ -181,7 +187,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap, manualMerge", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -256,6 +262,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		return queueConfig{}, err
 	}
 	cfg.Serialize, err = normalizeSerialize(f.Serialize)
+	if err != nil {
+		return queueConfig{}, err
+	}
+	cfg.Manual, err = mergehold.Normalize(f.Manual, cfg.Repos)
 	if err != nil {
 		return queueConfig{}, err
 	}

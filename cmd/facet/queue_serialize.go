@@ -2,12 +2,12 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/pathglob"
 )
 
 // queueSerializeFile is the JSON shape of serialize, before checks.
@@ -34,7 +34,7 @@ func normalizeSerialize(raw *queueSerializeFile) (*queueSerialize, error) {
 		if p == "" {
 			return nil, fmt.Errorf("queue config: serialize.paths has an empty entry\nfix: remove blank entries from serialize.paths")
 		}
-		if err := validateGlobPattern(p); err != nil {
+		if err := pathglob.Validate(p); err != nil {
 			return nil, fmt.Errorf("queue config: serialize.paths %q: %w\nfix: use a valid glob pattern such as **/config.json or go.sum", p, err)
 		}
 		paths = append(paths, p)
@@ -42,86 +42,12 @@ func normalizeSerialize(raw *queueSerializeFile) (*queueSerialize, error) {
 	return &queueSerialize{Paths: paths}, nil
 }
 
-// validateGlobPattern checks that pattern can match a repository-relative
-// file path and that every non-doublestar segment is valid syntax for
-// path.Match.
-func validateGlobPattern(pattern string) error {
-	if strings.HasSuffix(pattern, "/") {
-		return fmt.Errorf("trailing slash never matches a file path (use %s** to match files under a directory)", pattern)
-	}
-	segs := splitGlobPath(pattern)
-	if len(segs) == 0 {
-		return fmt.Errorf("empty pattern")
-	}
-	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
-			return fmt.Errorf("segment %q never matches a file path", seg)
-		}
-		if seg == "**" {
-			continue
-		}
-		if _, err := path.Match(seg, ""); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func splitGlobPath(p string) []string {
-	p = strings.TrimPrefix(p, "./")
-	p = strings.TrimPrefix(p, "/")
-	if p == "" {
-		return nil
-	}
-	return strings.Split(p, "/")
-}
-
-// matchGlob reports whether filePath matches pattern. A pattern without /
-// matches at any depth, as gitignore does; a pattern with / is anchored to
-// the repository root. A ** segment matches zero or more path segments;
-// every other segment uses path.Match.
-func matchGlob(pattern, filePath string) bool {
-	pat := splitGlobPath(pattern)
-	segs := splitGlobPath(filePath)
-	if len(pat) == 0 || len(segs) == 0 {
-		return false
-	}
-	if !strings.Contains(pattern, "/") && pat[0] != "**" {
-		pat = append([]string{"**"}, pat...)
-	}
-	dp := make([]bool, len(segs)+1)
-	dp[0] = true
-	for _, p := range pat {
-		next := make([]bool, len(segs)+1)
-		if p == "**" {
-			matched := false
-			for j := 0; j <= len(segs); j++ {
-				if dp[j] {
-					matched = true
-				}
-				next[j] = matched
-			}
-		} else {
-			for j := 0; j < len(segs); j++ {
-				if dp[j] {
-					ok, _ := path.Match(p, segs[j])
-					if ok {
-						next[j+1] = true
-					}
-				}
-			}
-		}
-		dp = next
-	}
-	return dp[len(segs)]
-}
-
 // matchingSharedFile returns the first path in files that matches any glob
 // in patterns, or "".
 func matchingSharedFile(files, patterns []string) string {
 	for _, f := range files {
 		for _, p := range patterns {
-			if matchGlob(p, f) {
+			if pathglob.Match(p, f) {
 				return f
 			}
 		}
@@ -179,6 +105,10 @@ func (r *queueRunner) waitSerialized(iss queuedIssue, pr ghx.OpenPR, got prListi
 		otherFiles, err := r.prFiles(iss.Repo, other.Number, got)
 		if err != nil {
 			return false, err
+		}
+		// One left to a person does not hold younger ones while it waits.
+		if r.manualHolds(iss.Repo, other, otherFiles) {
+			continue
 		}
 		if matchingSharedFile(otherFiles, r.cfg.Serialize.Paths) != "" {
 			shared := sharedFileWith(files, otherFiles, r.cfg.Serialize.Paths)

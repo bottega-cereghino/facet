@@ -117,7 +117,7 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 	if marker != "" {
 		vars["marker"] = markerLine(marker)
 	}
-	prompt := expand(promptWithMarker(r.cfg.Prompt, marker), vars)
+	prompt := expand(promptWithMarker(r.cfg.Prompt+r.cfg.Manual.PromptNote(iss.Repo), marker), vars)
 	vars["prompt"] = prompt
 	vars["fallback_from"] = from
 	out := make([]string, len(a.Command))

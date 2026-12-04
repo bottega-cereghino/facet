@@ -1102,7 +1102,38 @@ After a successful merge, the queue runs `facet reap --path <workspace>
 queue logs the reason and leaves the workspace for manual or nightly reap.
 Reaping runs no agent or gate and takes no slot.
 
-**Serialize pull requests that touch a shared file.** Optional top-level
+**Paths the queue does not merge by itself.** Optional top-level
+`manualMerge` (omitted, and so off, by default) takes `paths`, a list of
+globs, `who`, a name for whoever merges those pull requests, and `repos`,
+per repository (`owner/name`, one listed in the top-level `repos`) a `who`
+of its own and more `paths`; a repository's paths are added to the common
+ones, never put in their place. Globs are written as for `serialize`, and
+match without regard to case. [docs/queue.example.json](docs/queue.example.json)
+lists agent instruction files, agent settings, agents, commands, hooks,
+skills, MCP config, workflows and actions, tool environment files,
+`renovate.json` and `CODEOWNERS`; name each script a repository's hooks run under that
+repository, because the queue does not read settings to find them. A green
+queue pull request that changes a matching path, under its new name or the
+one it was renamed from, is not merged. The queue comments on it once, with
+the files and who merges it (again only if a matching file it has not named
+appears), and adds no label and starts no fix run for the hold. It still
+updates the branch from its base, and fixes it if it turns red or
+conflicts. If GitHub's auto-merge is on for such a pull request, the queue
+turns it off, and does not update the branch while it is still on. The queue
+merges nothing it cannot check: when the changed files cannot be read, or
+the pull request's head or base is no longer the one asked about, it reads
+again later. The list is GitHub's comparison of the base with the judged
+commit, which stops at 300 files: a pull request that reaches that is left
+to `who`. An older pull request held this way does not hold up younger
+ones under `serialize`. A held pull request still counts as not landed, so
+after 2 hours it is reported like any other, with `fix.notify`.
+
+This is a rule about what the queue merges, not a permission: an agent or
+anyone else with write access can still merge. The queue adds a sentence to
+each agent and fix prompt saying not to, and only branch protection can
+enforce it.
+
+**Serialize pull requests that touch a shared file.** Optional top-level Optional top-level
 `serialize` takes `paths`, a list of globs (for example `**/*baseline*`,
 `**/config.json`, `**/*.lock`, `package-lock.json`, `go.sum`). Omitted means
 no serialization. When set, the queue reads each open queue pull request's
@@ -1173,7 +1204,17 @@ writes no state. It runs the gate as for a start.
 `TestQueueBlocksMergeWhenBaseMovedAfterChecks`,
 `TestQueueOmittedSerializeChangesNothing`,
 `TestQueueDryRunListsSerializeWaitsAndAtMostOneMergePerRepo`,
-`TestQueueCachesPRFilesAndLogsWaitOncePerListing`
+`TestQueueCachesPRFilesAndLogsWaitOncePerListing`,
+`TestQueueLeavesAHeldPRForAPerson`,
+`TestQueueStillUpdatesAHeldPRBehindItsBase`,
+`TestQueueMergesAPRThatTouchesNoHeldPath`,
+`TestQueueDoesNotMergeWhenTheFilesCannotBeRead`,
+`TestQueueDoesNotMergeAnIncompleteFileList`,
+`TestQueueDoesNotMergeWithoutAWayToListFiles`,
+`TestQueueTurnsAutoMergeOffOnAHeldPR`,
+`TestQueueDoesNotUpdateAHeldPRWhoseAutoMergeStaysOn`,
+`TestQueueSerializeDoesNotWaitForAHeldPR`,
+`TestQueuePromptsSayWhatNotToMerge`, `TestPRChangedFiles`
 and `TestQueueWithoutFixChangesNothing` hold this.
 
 ## The credential preflight
