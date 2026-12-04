@@ -680,6 +680,7 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 	if err != nil {
 		return nil, err
 	}
+	r.releaseUnblocked(issues)
 	ranked := orderQueued(issues, projects)
 	r.recordBlockedSkips(ranked)
 	skip := map[string]bool{}
@@ -746,7 +747,7 @@ func (r *queueRunner) recordBlockedSkips(ranked []queuedIssue) {
 			continue
 		}
 		if r.done[k] {
-			skipped = append(skipped, skipEntry{iss: iss, why: "already started in this process"})
+			skipped = append(skipped, skipEntry{iss: iss, why: "already started in this process (mark kept in the state file for up to 24 h)"})
 			continue
 		}
 		if pgid, alive := r.activeAgentAliveLocked(k); alive {
