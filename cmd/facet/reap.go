@@ -92,8 +92,8 @@ func newReapCmd() *cobra.Command {
 			"multiplexer session, a tmux pane or process still rooted in the workspace, or\n" +
 			"a loaded launchd job whose program or working directory is in it.\n\n" +
 			"A long-lived workspace may also hold files of its own beside its clones. Any\n" +
-			"that are not committed in an enclosing repository (~/Workspaces is usually\n" +
-			"one) hold it too, since the workspace is their only copy. Links are removed,\n" +
+			"that are not committed in an enclosing repository (a workspaces root\n" +
+			"kept under git is one) hold it too, since the workspace is their only copy. Links are removed,\n" +
 			"never followed: their targets are untouched.\n\n" +
 			"The shared mirror is never touched: a clone's objects are hardlinks, so\n" +
 			"deleting the workspace drops those names and leaves the mirror's own intact.\n\n" +
@@ -282,6 +282,10 @@ func newReapCmd() *cobra.Command {
 					fmt.Printf("%s was a worktree of %s; its branches stay there.\n", c.Dir, c.WorktreeOf)
 				}
 			}
+			// An enclosing repository is still a supported setup: a workspaces root
+			// kept under git tracks long-lived workspaces' files, so their removal
+			// shows as deletions there. The Mac's own root is a plain folder, so
+			// this prints nothing there.
 			if st.Enclosing != "" {
 				fmt.Printf("its tracked files are now deletions in %s; commit them there.\n", st.Enclosing)
 			}
