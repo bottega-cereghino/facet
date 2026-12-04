@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 // queueState is the state file: the issues this queue started, and the fix
@@ -23,8 +25,11 @@ type queueState struct {
 	Started map[string]startedIssue `json:"started"`
 	Fixes   map[string]*fixRecord   `json:"fixes"`
 	Merges  map[string]*mergeHold   `json:"merges,omitempty"`
-	Done    map[string]time.Time    `json:"done,omitempty"`
-	Active  map[string]int          `json:"active,omitempty"`
+	// Manual is what the queue has said on each pull request it leaves to a
+	// person (manualMerge), keyed by repo#pr.
+	Manual map[string]*mergehold.Record `json:"manual,omitempty"`
+	Done   map[string]time.Time         `json:"done,omitempty"`
+	Active map[string]int               `json:"active,omitempty"`
 	// ActiveAt is when each Active entry was recorded. A process group ID
 	// can be reused after a reboot, so an entry past activeKeep is ignored.
 	ActiveAt map[string]time.Time `json:"active_at,omitempty"`
@@ -104,6 +109,7 @@ func newQueueState() *queueState {
 		Started:  map[string]startedIssue{},
 		Fixes:    map[string]*fixRecord{},
 		Merges:   map[string]*mergeHold{},
+		Manual:   map[string]*mergehold.Record{},
 		Done:     map[string]time.Time{},
 		Active:   map[string]int{},
 		ActiveAt: map[string]time.Time{},
@@ -135,6 +141,9 @@ func loadQueueState(path string) (*queueState, error) {
 	}
 	if st.Merges == nil {
 		st.Merges = map[string]*mergeHold{}
+	}
+	if st.Manual == nil {
+		st.Manual = map[string]*mergehold.Record{}
 	}
 	if st.Done == nil {
 		st.Done = map[string]time.Time{}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/bottega-cereghino/facet/internal/claudex"
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 	"github.com/bottega-cereghino/facet/internal/workspace"
 )
 
@@ -48,6 +49,13 @@ type queueEnv struct {
 	cleanBuild func(ws string) (workspace.BuildCleanResult, error)
 	behindBase func(repo, base, head string) (bool, error)
 	prFiles    func(repo string, number int) ([]string, error)
+	// changedFiles is every path a pull request changes at head against
+	// base, previous names included, or an error: ghx.ErrFilesIncomplete
+	// when the whole list cannot be had. manualMerge reads it, and merges
+	// nothing when it is nil.
+	changedFiles func(repo string, number int, base, head string) ([]string, error)
+	// disableAutoMerge turns GitHub's auto-merge off on a pull request.
+	disableAutoMerge func(repo string, number int) error
 	// compareFiles is the net diff from base to head, one entry per file.
 	// The suppression check reads it. Nil when the caller has no compare,
 	// which the check reports rather than treating as a clean diff.
@@ -101,19 +109,21 @@ func realQueueEnv() queueEnv {
 			_, err := ghx.CLI{}.PostComment(repo, number, body)
 			return err
 		},
-		updateBranch:   ghx.CLI{}.UpdatePRBranch,
-		mergeMethod:    ghx.CLI{}.MergeMethod,
-		mergePR:        ghx.CLI{}.MergePR,
-		reap:           reapQueueWorkspace,
-		cleanBuild:     cleanQueueWorkspaceBuild,
-		behindBase:     ghx.CLI{}.HeadBehindBase,
-		prFiles:        ghx.CLI{}.PRFiles,
-		compareFiles:   ghx.CLI{}.CompareFiles,
-		requiredChecks: ghx.CLI{}.RequiredChecks,
-		baseRuns:       ghx.CLI{}.BranchRuns,
-		viewer:         ghx.CLI{}.Viewer,
-		issue:          func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
-		spawn:          prepareWorkspace,
+		updateBranch:     ghx.CLI{}.UpdatePRBranch,
+		mergeMethod:      ghx.CLI{}.MergeMethod,
+		mergePR:          ghx.CLI{}.MergePR,
+		reap:             reapQueueWorkspace,
+		cleanBuild:       cleanQueueWorkspaceBuild,
+		behindBase:       ghx.CLI{}.HeadBehindBase,
+		prFiles:          ghx.CLI{}.PRFiles,
+		changedFiles:     ghx.CLI{}.PRChangedFiles,
+		disableAutoMerge: ghx.CLI{}.DisableAutoMerge,
+		compareFiles:     ghx.CLI{}.CompareFiles,
+		requiredChecks:   ghx.CLI{}.RequiredChecks,
+		baseRuns:         ghx.CLI{}.BranchRuns,
+		viewer:           ghx.CLI{}.Viewer,
+		issue:            func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
+		spawn:            prepareWorkspace,
 		route: func(repo string) error {
 			_, _, err := spawnRoute(repo)
 			return err
@@ -301,6 +311,14 @@ type queueRunner struct {
 	// could not be read.
 	updateHolds map[string]*retryHold
 	forbidHolds map[string]*retryHold
+	// manualSeen is the last manualMerge answer per repo#number.
+	// manualReadHolds, manualSayHolds and autoMergeHolds back off a failed
+	// read of the changed files, a failed comment and a failed turning off
+	// of auto-merge.
+	manualSeen      map[string]mergehold.Verdict
+	manualReadHolds map[string]*retryHold
+	manualSayHolds  map[string]*retryHold
+	autoMergeHolds  map[string]*retryHold
 	// viewer is the account the queue runs as, once read. issueRound is
 	// this round's reading of a started issue: why its pull request is
 	// left alone, or "" when it may be touched.
@@ -378,34 +396,38 @@ type queueRunner struct {
 func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, error) {
 	env.fill()
 	r := &queueRunner{
-		cfg:           cfg,
-		env:           env,
-		inflight:      map[string]bool{},
-		repoRunning:   map[string]int{},
-		done:          map[string]bool{},
-		failTries:     map[string]int{},
-		retryAt:       map[string]time.Time{},
-		repoWait:      map[string]time.Time{},
-		wake:          make(chan struct{}, 1),
-		round:         map[string]prListing{},
-		fixing:        map[string]bool{},
-		fixRetry:      map[string]time.Time{},
-		labelRetry:    map[string]time.Time{},
-		prCache:       map[string]prListing{},
-		landed:        map[string]time.Time{},
-		updateHolds:   map[string]*retryHold{},
-		forbidHolds:   map[string]*retryHold{},
-		issueRound:    map[string]string{},
-		ignored:       map[string]ignoredPR{},
-		waited:        map[string]string{},
-		noted:         map[string]string{},
-		stalls:        map[string]*stallWatch{},
-		mergeMethods:  map[string]cachedMergeMethod{},
-		rules:         map[string]checkRules{},
-		baseHolds:     map[string]cachedBaseHold{},
-		active:        map[string]heartbeatRun{},
-		listFailSince: map[string]time.Time{},
-		dry:           dry,
+		cfg:             cfg,
+		env:             env,
+		inflight:        map[string]bool{},
+		repoRunning:     map[string]int{},
+		done:            map[string]bool{},
+		failTries:       map[string]int{},
+		retryAt:         map[string]time.Time{},
+		repoWait:        map[string]time.Time{},
+		wake:            make(chan struct{}, 1),
+		round:           map[string]prListing{},
+		fixing:          map[string]bool{},
+		fixRetry:        map[string]time.Time{},
+		labelRetry:      map[string]time.Time{},
+		prCache:         map[string]prListing{},
+		landed:          map[string]time.Time{},
+		updateHolds:     map[string]*retryHold{},
+		forbidHolds:     map[string]*retryHold{},
+		manualSeen:      map[string]mergehold.Verdict{},
+		manualReadHolds: map[string]*retryHold{},
+		manualSayHolds:  map[string]*retryHold{},
+		autoMergeHolds:  map[string]*retryHold{},
+		issueRound:      map[string]string{},
+		ignored:         map[string]ignoredPR{},
+		waited:          map[string]string{},
+		noted:           map[string]string{},
+		stalls:          map[string]*stallWatch{},
+		mergeMethods:    map[string]cachedMergeMethod{},
+		rules:           map[string]checkRules{},
+		baseHolds:       map[string]cachedBaseHold{},
+		active:          map[string]heartbeatRun{},
+		listFailSince:   map[string]time.Time{},
+		dry:             dry,
 	}
 	if !dry && cfg.Decisions != "" {
 		r.lastHeld = lastHoldPath(cfg.Decisions)
