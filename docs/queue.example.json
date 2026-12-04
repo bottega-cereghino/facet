@@ -70,7 +70,18 @@
       "**/*lefthook*",
       "**/.pre-commit-config.yaml",
       ".github/workflows/**",
-      ".github/actions/**"
+      ".github/actions/**",
+      "**/AGENTS.override.md",
+      ".github/copilot-instructions.md",
+      "**/agents/**",
+      "**/commands/**",
+      "**/action.yml",
+      "**/action.yaml",
+      "**/mise.toml",
+      "**/.mise.toml",
+      "**/.envrc",
+      "**/renovate.json",
+      "**/CODEOWNERS"
     ],
     "who": "a maintainer of the repository",
     "repos": {

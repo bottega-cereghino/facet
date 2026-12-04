@@ -39,6 +39,8 @@ func TestManualPathsOfTheExample(t *testing.T) {
 		".githooks/pre-commit", "hooks/pre-push", ".husky/pre-commit", "lefthook.yml", ".pre-commit-config.yaml",
 		".github/workflows/ci.yml", ".GitHub/Workflows/x.yml", ".github/actions/setup/action.yml",
 		".codex/config.toml", ".gemini/settings.json",
+		"AGENTS.override.md", ".github/copilot-instructions.md", "plugin/agents/review.md", "commands/ship.md",
+		"action.yml", "tools/x/action.yaml", "mise.toml", "web/.mise.toml", ".envrc", "renovate.json", ".github/CODEOWNERS",
 		"\u017fkills/x.md",
 	} {
 		if len(rule.Matches([]string{held})) != 1 {

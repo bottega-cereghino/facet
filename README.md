@@ -1109,8 +1109,9 @@ per repository (`owner/name`, one listed in the top-level `repos`) a `who`
 of its own and more `paths`; a repository's paths are added to the common
 ones, never put in their place. Globs are written as for `serialize`, and
 match without regard to case. [docs/queue.example.json](docs/queue.example.json)
-lists agent instruction files, agent settings, hooks, skills, MCP config
-and workflows; name each script a repository's hooks run under that
+lists agent instruction files, agent settings, agents, commands, hooks,
+skills, MCP config, workflows and actions, tool environment files,
+`renovate.json` and `CODEOWNERS`; name each script a repository's hooks run under that
 repository, because the queue does not read settings to find them. A green
 queue pull request that changes a matching path, under its new name or the
 one it was renamed from, is not merged. The queue comments on it once, with
@@ -1120,9 +1121,10 @@ updates the branch from its base, and fixes it if it turns red or
 conflicts. If GitHub's auto-merge is on for such a pull request, the queue
 turns it off, and does not update the branch while it is still on. The queue
 merges nothing it cannot check: when the changed files cannot be read, or
-the pull request's head, base or file count does not agree with the list, it
-reads again later; past the 3000 files GitHub lists, the pull request is
-left to `who`. An older pull request held this way does not hold up younger
+the pull request's head or base is no longer the one asked about, it reads
+again later. The list is GitHub's comparison of the base with the judged
+commit, which stops at 300 files: a pull request that reaches that is left
+to `who`. An older pull request held this way does not hold up younger
 ones under `serialize`. A held pull request still counts as not landed, so
 after 2 hours it is reported like any other, with `fix.notify`.
 
