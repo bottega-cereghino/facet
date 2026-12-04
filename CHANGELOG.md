@@ -6,6 +6,20 @@ release-please writes each entry from the Conventional Commit titles on `main`
 (AGENTS.md, section Releases); the entries before it were written by hand in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
+## [0.28.0](https://github.com/bottega-cereghino/facet/compare/v0.27.0...v0.28.0) (2026-12-04)
+
+
+### Added
+
+* **queue:** drop rebuildable build output when an agent run ends ([#644](https://github.com/bottega-cereghino/facet/issues/644)) ([4ac8a85](https://github.com/bottega-cereghino/facet/commit/4ac8a85948a781c48be26a5e63aab327c70c4fda))
+* **queue:** leave pull requests on configured paths to a person to merge ([#650](https://github.com/bottega-cereghino/facet/issues/650)) ([9a6628c](https://github.com/bottega-cereghino/facet/commit/9a6628c5a4ac35c805c18d7fdc3607709e0d0df8))
+
+
+### Fixed
+
+* **core:** small defects in rm/add, restore, writeback, new, routing, spawn and release ([#641](https://github.com/bottega-cereghino/facet/issues/641)) ([1d616dc](https://github.com/bottega-cereghino/facet/commit/1d616dc3968717cc1f3bf1057aa57efd2985cb33))
+* **spawn:** report failed clones from Sync so a failed checkout is not ready ([#642](https://github.com/bottega-cereghino/facet/issues/642)) ([0be733b](https://github.com/bottega-cereghino/facet/commit/0be733bc7fb1b5b89f3c096b9dd50e79d3428d1a))
+
 ## [0.27.0](https://github.com/bottega-cereghino/facet/compare/v0.26.0...v0.27.0) (2026-12-03)
 
 
