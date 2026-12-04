@@ -115,9 +115,6 @@ func TestLoadDefaultsToXDGConfigHome(t *testing.T) {
 	if r.Knowledge != wantKnowledge {
 		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
 	}
-	if len(r.Warnings) != 0 {
-		t.Errorf("unexpected warnings: %v", r.Warnings)
-	}
 }
 
 func TestLoadDefaultsToHomeDotConfigWithoutXDG(t *testing.T) {
@@ -136,23 +133,20 @@ func TestLoadDefaultsToHomeDotConfigWithoutXDG(t *testing.T) {
 	if r.Knowledge != wantKnowledge {
 		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
 	}
-	if len(r.Warnings) != 0 {
-		t.Errorf("unexpected warnings: %v", r.Warnings)
-	}
 }
 
-func TestLoadFallsBackToLegacyPathsWithFixMessage(t *testing.T) {
+func TestLoadIgnoresOldWorkspacesRootLocations(t *testing.T) {
 	_, xdg, workspaces := isolateConfigEnv(t)
 
+	// A routing table and knowledge dir left under the workspaces root are not read.
 	oldRouting := filepath.Join(workspaces, ".tools", "routing.json")
-	oldKnowledge := filepath.Join(workspaces, ".knowledge")
 	if err := os.MkdirAll(filepath.Dir(oldRouting), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(oldRouting, []byte(`{"version":1}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(oldKnowledge, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(workspaces, ".knowledge"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,60 +154,13 @@ func TestLoadFallsBackToLegacyPathsWithFixMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if r.Routing != oldRouting {
-		t.Errorf("Routing = %q, want legacy %q", r.Routing, oldRouting)
-	}
-	if r.Knowledge != oldKnowledge {
-		t.Errorf("Knowledge = %q, want legacy %q", r.Knowledge, oldKnowledge)
-	}
-	if len(r.Warnings) != 2 {
-		t.Fatalf("got %d warnings (%v), want 2", len(r.Warnings), r.Warnings)
+	wantRouting := filepath.Join(xdg, "facet", "routing.json")
+	wantKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	if r.Routing != wantRouting || r.Knowledge != wantKnowledge {
+		t.Errorf("got (%q, %q), want (%q, %q)", r.Routing, r.Knowledge, wantRouting, wantKnowledge)
 	}
 
-	newRouting := filepath.Join(xdg, "facet", "routing.json")
-	newKnowledge := filepath.Join(xdg, "facet", "knowledge")
-	if !strings.Contains(r.Warnings[0], "fix:") || !strings.Contains(r.Warnings[0], oldRouting) || !strings.Contains(r.Warnings[0], newRouting) {
-		t.Errorf("routing fallback warning %q does not include fix: move command", r.Warnings[0])
-	}
-	if !strings.Contains(r.Warnings[1], "fix:") || !strings.Contains(r.Warnings[1], oldKnowledge) || !strings.Contains(r.Warnings[1], newKnowledge) {
-		t.Errorf("knowledge fallback warning %q does not include fix: move command", r.Warnings[1])
-	}
-}
-
-func TestLoadPrefersNewDefaultAndEnvOverrides(t *testing.T) {
-	_, xdg, workspaces := isolateConfigEnv(t)
-
-	// Create both legacy and new defaults; new must win without warning.
-	oldRouting := filepath.Join(workspaces, ".tools", "routing.json")
-	newRouting := filepath.Join(xdg, "facet", "routing.json")
-	for _, p := range []string{oldRouting, newRouting} {
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(`{"version":1}`), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	oldKnowledge := filepath.Join(workspaces, ".knowledge")
-	newKnowledge := filepath.Join(xdg, "facet", "knowledge")
-	for _, d := range []string{oldKnowledge, newKnowledge} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	r, err := Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if r.Routing != newRouting || r.Knowledge != newKnowledge {
-		t.Errorf("got (%q, %q), want new defaults (%q, %q)", r.Routing, r.Knowledge, newRouting, newKnowledge)
-	}
-	if len(r.Warnings) != 0 {
-		t.Errorf("unexpected warnings when new defaults exist: %v", r.Warnings)
-	}
-
-	// Explicit env vars override everything, with no warnings.
+	// Explicit env vars override the defaults.
 	customRouting := filepath.Join(t.TempDir(), "custom-routing.json")
 	customKnowledge := filepath.Join(t.TempDir(), "custom-knowledge")
 	t.Setenv("FACET_ROUTING", customRouting)
@@ -224,8 +171,5 @@ func TestLoadPrefersNewDefaultAndEnvOverrides(t *testing.T) {
 	}
 	if r.Routing != customRouting || r.Knowledge != customKnowledge {
 		t.Errorf("got (%q, %q), want overrides (%q, %q)", r.Routing, r.Knowledge, customRouting, customKnowledge)
-	}
-	if len(r.Warnings) != 0 {
-		t.Errorf("unexpected warnings with env overrides: %v", r.Warnings)
 	}
 }
