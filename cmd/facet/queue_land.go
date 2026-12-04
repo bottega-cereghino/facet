@@ -34,6 +34,10 @@ const maxMergeBackoff = time.Hour
 // serialize is configured, at most one open queue pull request touching a
 // shared file lands at a time per repository, oldest first.
 //
+// While the latest finished CI run on the base branch is red, nothing
+// lands and nothing is updated in that repository, except a pull request
+// whose issue carries the fixes-main label.
+//
 // A draft is not landed, and neither is a pull request with no checks: no
 // checks cannot tell a pull request without CI from one whose checks have
 // not been listed yet.
@@ -47,6 +51,11 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	status := strings.ToUpper(pr.MergeStateStatus)
 	switch status {
 	case "", "UNKNOWN", "DRAFT", "DIRTY":
+		return false
+	}
+	// Nothing in a repository merges or updates while its base is red,
+	// unless the issue says its pull request fixes the base.
+	if r.baseHold(iss.Repo, pr.BaseRefName) != "" && !r.mayLandOnRedBase(iss) {
 		return false
 	}
 	key := landKey(iss.Repo, pr.Number)
