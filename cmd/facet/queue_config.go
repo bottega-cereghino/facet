@@ -36,8 +36,11 @@ const defaultQueuePrompt = "Do each issue below, in order. The workspace is {wor
 type queueConfig struct {
 	Max     int
 	PerRepo int
-	Hold    []string
-	Gate    []string
+	// MaxWaitingCI is the most CI jobs that may wait for a runner while the
+	// queue still starts work.
+	MaxWaitingCI int
+	Hold         []string
+	Gate         []string
 	// Slots is nil when the config has no slots block. Max is then the limit.
 	Slots        *queueSlots
 	Wait         time.Duration
@@ -153,29 +156,30 @@ func (h queueHolds) paths() []string {
 
 // queueFile is the JSON shape, before defaults and checks.
 type queueFile struct {
-	Max        *int                 `json:"max"`
-	PerRepo    *int                 `json:"per_repo"`
-	Hold       queueHolds           `json:"hold"`
-	Gate       []string             `json:"gate"`
-	Wait       string               `json:"wait"`
-	Label      string               `json:"label"`
-	Priorities string               `json:"priorities"`
-	Repos      []string             `json:"repos"`
-	Prompt     string               `json:"prompt"`
-	Agents     []queueAgentFile     `json:"agents"`
-	Effort     queueEffortFile      `json:"effort"`
-	State      string               `json:"state"`
-	Fix        *queueFixFile        `json:"fix"`
-	Decisions  string               `json:"decisions"`
-	Lanes      *queueLanesFile      `json:"lanes"`
-	Serialize  *queueSerializeFile  `json:"serialize"`
-	Cap        *queueCapFile        `json:"cap"`
-	Manual     *mergehold.File      `json:"manualMerge"`
-	Heartbeat  string               `json:"heartbeat"`
-	Disk       *queueDiskFile       `json:"disk"`
-	Census     string               `json:"census"`
-	Slots      *queueSlotsFile      `json:"slots"`
-	SessionCap *queueSessionCapFile `json:"sessionCap"`
+	Max          *int                 `json:"max"`
+	PerRepo      *int                 `json:"per_repo"`
+	Hold         queueHolds           `json:"hold"`
+	Gate         []string             `json:"gate"`
+	Wait         string               `json:"wait"`
+	Label        string               `json:"label"`
+	Priorities   string               `json:"priorities"`
+	Repos        []string             `json:"repos"`
+	Prompt       string               `json:"prompt"`
+	Agents       []queueAgentFile     `json:"agents"`
+	Effort       queueEffortFile      `json:"effort"`
+	State        string               `json:"state"`
+	Fix          *queueFixFile        `json:"fix"`
+	Decisions    string               `json:"decisions"`
+	Lanes        *queueLanesFile      `json:"lanes"`
+	Serialize    *queueSerializeFile  `json:"serialize"`
+	Cap          *queueCapFile        `json:"cap"`
+	Manual       *mergehold.File      `json:"manualMerge"`
+	Heartbeat    string               `json:"heartbeat"`
+	Disk         *queueDiskFile       `json:"disk"`
+	MaxWaitingCI *int                 `json:"maxWaitingCI"`
+	Census       string               `json:"census"`
+	Slots        *queueSlotsFile      `json:"slots"`
+	SessionCap   *queueSessionCapFile `json:"sessionCap"`
 }
 
 func loadQueueConfig(path string) (queueConfig, error) {
@@ -187,7 +191,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, census, slots, sessionCap, manualMerge", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, maxWaitingCI, census, slots, sessionCap, manualMerge", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -197,19 +201,26 @@ func loadQueueConfig(path string) (queueConfig, error) {
 
 func (f queueFile) normalize(configPath string) (queueConfig, error) {
 	cfg := queueConfig{
-		Max:     defaultQueueMax,
-		PerRepo: defaultQueuePerRepo,
-		Hold:    f.Hold.paths(),
-		Gate:    f.Gate,
-		Wait:    defaultQueueWait,
-		Label:   defaultQueueLabel,
-		Prompt:  defaultQueuePrompt,
+		Max:          defaultQueueMax,
+		PerRepo:      defaultQueuePerRepo,
+		MaxWaitingCI: defaultMaxWaitingCI,
+		Hold:         f.Hold.paths(),
+		Gate:         f.Gate,
+		Wait:         defaultQueueWait,
+		Label:        defaultQueueLabel,
+		Prompt:       defaultQueuePrompt,
 	}
 	if f.Max != nil {
 		cfg.Max = *f.Max
 	}
 	if f.PerRepo != nil {
 		cfg.PerRepo = *f.PerRepo
+	}
+	if f.MaxWaitingCI != nil {
+		if *f.MaxWaitingCI < 0 {
+			return queueConfig{}, fmt.Errorf("queue config: maxWaitingCI is %d\nfix: set maxWaitingCI to 0 or more, the most CI jobs that may wait for a runner", *f.MaxWaitingCI)
+		}
+		cfg.MaxWaitingCI = *f.MaxWaitingCI
 	}
 	if strings.TrimSpace(f.Label) != "" {
 		cfg.Label = strings.TrimSpace(f.Label)
