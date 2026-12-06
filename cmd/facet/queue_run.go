@@ -80,6 +80,9 @@ type queueEnv struct {
 	// diskFree reports free bytes on the volume that holds path. Nil uses
 	// diskFreeBytes. A test sets it so the floor does not depend on the machine.
 	diskFree func(path string) (int64, error)
+	// waitingCI counts the CI jobs of a repository that wait for a runner.
+	// Nil skips the check; realQueueEnv sets it.
+	waitingCI func(repo string) (int, error)
 	// freeMemory reports free memory in bytes. Nil uses freeMemoryBytes. A
 	// test sets it so the limit does not depend on the machine.
 	freeMemory func() (int64, error)
@@ -123,6 +126,7 @@ func realQueueEnv() queueEnv {
 			_, _, err := spawnRoute(repo)
 			return err
 		},
+		waitingCI: ghx.CLI{}.WaitingJobs,
 		pgidAlive: processGroupAlive,
 	}
 }
@@ -350,9 +354,11 @@ type queueRunner struct {
 	diskSeen bool
 	// limit is the number of runs the last tick allowed (slots); limitSet
 	// says a tick chose one.
-	limit      int
-	limitSet   bool
-	diskHeld   bool
+	limit    int
+	limitSet bool
+	diskHeld bool
+	// ciWaitLine is the CI backlog line last logged; empty when clear.
+	ciWaitLine string
 	decisionMu sync.Mutex
 	// lastSkip is the reason of the last skip row written for each issue
 	// (repo#number), so a skip is logged once per change of reason. Any other
@@ -509,6 +515,11 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		return r.tryFix(ctx, job)
 	}
 	if disk.block {
+		r.writeHeartbeat()
+		r.pause(ctx)
+		return false, nil
+	}
+	if ci := r.noteCIWait(); ci.block {
 		r.writeHeartbeat()
 		r.pause(ctx)
 		return false, nil
