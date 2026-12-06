@@ -84,6 +84,9 @@ type queueEnv struct {
 	// diskFree reports free bytes on the volume that holds path. Nil uses
 	// diskFreeBytes. A test sets it so the floor does not depend on the machine.
 	diskFree func(path string) (int64, error)
+	// waitingCI counts the CI jobs of a repository that wait for a runner.
+	// Nil skips the check; realQueueEnv sets it.
+	waitingCI func(repo string) (int, error)
 	// freeMemory reports free memory in bytes. Nil uses freeMemoryBytes. A
 	// test sets it so the limit does not depend on the machine.
 	freeMemory func() (int64, error)
@@ -128,6 +131,7 @@ func realQueueEnv() queueEnv {
 			_, _, err := spawnRoute(repo)
 			return err
 		},
+		waitingCI: ghx.CLI{}.WaitingJobs,
 		pgidAlive: processGroupAlive,
 	}
 }
@@ -357,9 +361,11 @@ type queueRunner struct {
 	diskSeen bool
 	// limit is the number of runs the last tick allowed (slots); limitSet
 	// says a tick chose one.
-	limit      int
-	limitSet   bool
-	diskHeld   bool
+	limit    int
+	limitSet bool
+	diskHeld bool
+	// ciWaitLine is the CI backlog line last logged; empty when clear.
+	ciWaitLine string
 	decisionMu sync.Mutex
 	// lastSkip is the reason of the last skip row written for each issue
 	// (repo#number), so a skip is logged once per change of reason. Any other
@@ -517,6 +523,11 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		return r.tryFix(ctx, job)
 	}
 	if disk.block {
+		r.writeHeartbeat()
+		r.pause(ctx)
+		return false, nil
+	}
+	if ci := r.noteCIWait(); ci.block {
 		r.writeHeartbeat()
 		r.pause(ctx)
 		return false, nil
@@ -1522,4 +1533,62 @@ func (r *queueRunner) runningByAgent() map[string]int {
 		out[run.Agent]++
 	}
 	return out
+}
+
+// defaultMaxWaitingCI is how many CI jobs may wait for a runner before the
+// queue starts nothing new. The owner chose 8 on 5 Dec, from a CI post-mortem.
+const defaultMaxWaitingCI = 8
+
+// ciWaitView is one tick's look at the CI backlog. block is set when the
+// queue must start nothing; line says why.
+type ciWaitView struct {
+	block bool
+	line  string
+}
+
+// noteCIWait counts the CI jobs waiting for a runner, summed over the
+// queue's repositories, and holds new work above cfg.MaxWaitingCI. A count
+// that cannot be read holds too, and says so: not knowing and an empty
+// backlog must not look the same. The log line and the decision row are
+// written once per change, as the disk check does. A nil env.waitingCI means
+// the caller has no probe (a test), and nothing is counted.
+func (r *queueRunner) noteCIWait() ciWaitView {
+	if r.env.waitingCI == nil {
+		return ciWaitView{}
+	}
+	view := r.measureCIWait()
+	r.mu.Lock()
+	last := r.ciWaitLine
+	r.ciWaitLine = view.line
+	r.mu.Unlock()
+	switch {
+	case view.line == last:
+	case view.block:
+		r.logf("%s", view.line)
+		r.recordDecision("", "", "", "ci_wait", view.line)
+	case last != "":
+		r.logf("ci: clear")
+		r.recordDecision("", "", "", "ci_clear", "ci: clear")
+	}
+	return view
+}
+
+func (r *queueRunner) measureCIWait() ciWaitView {
+	total := 0
+	var failed []string
+	for _, repo := range r.cfg.Repos {
+		n, err := r.env.waitingCI(repo)
+		if err != nil {
+			failed = append(failed, repo+": "+firstErrorLine(err.Error()))
+			continue
+		}
+		total += n
+	}
+	if len(failed) > 0 {
+		return ciWaitView{block: true, line: "ci: cannot count waiting jobs (" + strings.Join(failed, "; ") + "): starting no new work"}
+	}
+	if total > r.cfg.MaxWaitingCI {
+		return ciWaitView{block: true, line: fmt.Sprintf("ci: %d jobs waiting for a runner, more than %d: starting no new work", total, r.cfg.MaxWaitingCI)}
+	}
+	return ciWaitView{}
 }
