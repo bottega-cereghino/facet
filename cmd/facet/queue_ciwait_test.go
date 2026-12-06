@@ -25,7 +25,7 @@ func runWithCIWait(t *testing.T, limit int, probe func(string) (int, error)) (bo
 			return []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}, nil
 		},
 		waitingCI: probe,
-		run: func(ctx context.Context, _ string, _ []string) error {
+		run: func(_ context.Context, _ string, _ []string) error {
 			started.Add(1)
 			return nil
 		},
