@@ -157,7 +157,7 @@ func (r *queueRunner) canLeadSerialize(iss queuedIssue, pr ghx.OpenPR) bool {
 	}
 	// The started record's labels date from the start. This round's reading
 	// of the issue says whether a person blocked, unlabelled or closed it.
-	if r.touchStop(iss) != "" {
+	if r.landStop(iss) != "" {
 		return false
 	}
 	if r.state == nil {
