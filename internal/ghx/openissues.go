@@ -66,6 +66,8 @@ func parseOpenIssuePage(body []byte) ([]Issue, error) {
 		Labels      []Label         `json:"labels"`
 		CreatedAt   string          `json:"created_at"`
 		PullRequest json.RawMessage `json:"pull_request"`
+		User        User            `json:"user"`
+		Association string          `json:"author_association"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, err
@@ -82,6 +84,9 @@ func parseOpenIssuePage(body []byte) ([]Issue, error) {
 			State:     strings.ToUpper(r.State),
 			Labels:    r.Labels,
 			CreatedAt: r.CreatedAt,
+			Author:    r.User,
+
+			AuthorAssociation: r.Association,
 		})
 	}
 	return out, nil
