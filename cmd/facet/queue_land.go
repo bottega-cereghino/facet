@@ -579,7 +579,7 @@ func (r *queueRunner) stopMerging(ctx context.Context, iss queuedIssue, pr ghx.O
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": strconv.Itoa(pr.Number), "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }
@@ -651,11 +651,12 @@ func (r *queueRunner) requiredNames(repo, branch string) ([]string, bool) {
 }
 
 // landableChecks reports whether the checks allow a merge. Every latest
-// check must be complete and a success, or neutral or skipped when it is not
+// check must be complete and a success or skipped, or neutral when it is not
 // required: a cancelled, stale, failed or unset check never passes, whether
-// or not the base branch requires it. When known is true, every required
-// name must also be present and a success: a skipped or missing required
-// check does not pass. An empty required list that is known checks every
+// or not the base branch requires it. A skipped check passes even when
+// required, as it does on GitHub (a path-filtered job). When known is true,
+// every required name must also be present, and a neutral one must be a
+// success: a missing required check does not pass. An empty required list that is known checks every
 // check the same way.
 func landableChecks(pr ghx.OpenPR, required []string, known bool) (bool, string) {
 	latest := latestChecks(pr.Checks)
@@ -674,8 +675,8 @@ func landableChecks(pr ghx.OpenPR, required []string, known bool) (bool, string)
 		}
 		res := strings.ToUpper(checkResult(c))
 		switch {
-		case res == "SUCCESS":
-		case (res == "NEUTRAL" || res == "SKIPPED") && !isRequired[name]:
+		case res == "SUCCESS", res == "SKIPPED":
+		case res == "NEUTRAL" && !isRequired[name]:
 		default:
 			if res == "" {
 				res = "UNSET"

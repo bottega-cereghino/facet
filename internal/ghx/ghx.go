@@ -9,11 +9,13 @@ package ghx
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Label is a GitHub issue label.
@@ -150,13 +152,19 @@ type CLI struct{}
 
 var _ Client = CLI{}
 
+// callTimeout bounds one gh call. An unattended caller, the queue's reap,
+// would otherwise wait for a hung gh for ever.
+const callTimeout = 2 * time.Minute
+
 func run(args ...string) ([]byte, error) { return runStdin(nil, args...) }
 
 // runStdin runs gh with stdin wired to in, which is how anything long or
 // arbitrary -- an issue body -- reaches gh. Passing it as an argument would hit
 // the command-line length limit and force us to quote someone's markdown.
 func runStdin(in []byte, args ...string) ([]byte, error) {
-	cmd := exec.Command("gh", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", args...)
 	if in != nil {
 		cmd.Stdin = bytes.NewReader(in)
 	}

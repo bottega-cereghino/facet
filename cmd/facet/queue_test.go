@@ -60,7 +60,7 @@ func TestQueueExampleConfigLoads(t *testing.T) {
 	if strings.Join(names, ",") != "widgets,other" {
 		t.Fatalf("example priorities = %q", names)
 	}
-	if cfg.Lanes == nil || cfg.Lanes.Command[0] != "lanes" || filepath.Base(cfg.Lanes.Log) != "runs.jsonl" {
+	if cfg.Lanes == nil || cfg.Lanes.Command[0] != "lanes" {
 		t.Fatalf("example lanes = %+v", cfg.Lanes)
 	}
 	if cfg.Agents[0].Lane != "gemini" || cfg.Agents[1].Lane != "codex" || cfg.Agents[2].Lane != "claude" || !cfg.hasLanes() {

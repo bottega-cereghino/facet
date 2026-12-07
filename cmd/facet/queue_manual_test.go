@@ -322,7 +322,7 @@ func TestQueuePromptsSayWhatNotToMerge(t *testing.T) {
 	cfg.Manual = &mergehold.Policy{Paths: []string{"AGENTS.md"}, Who: "the widgets lead"}
 	r := &queueRunner{cfg: cfg}
 	iss := queuedIssue{Repo: "acme/widgets", Issue: ghx.Issue{Number: 1}}
-	argv, _, _, _, err := r.argvFor([]queuedIssue{iss}, "/w", "low", nil, "abc")
+	argv, _, _, err := r.argvFor([]queuedIssue{iss}, "/w", "low", nil, "abc")
 	if err != nil {
 		t.Fatal(err)
 	}

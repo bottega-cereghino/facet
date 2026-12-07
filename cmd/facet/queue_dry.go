@@ -89,15 +89,12 @@ func dryQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 			r.logf("dry-run: would not start %s#%d: gate: %s", run[0].Repo, run[0].Issue.Number, err.Error())
 			return nil
 		}
-		a, from, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), r.pickRooms)
+		a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), r.pickRooms)
 		if err != nil {
 			r.logf("dry-run: would not start %s#%d: %v", run[0].Repo, run[0].Issue.Number, err)
 			return nil
 		}
 		who := a.name()
-		if from != "" {
-			r.logf("dry-run: %s#%d lane %s has no room; fallback_from %s", run[0].Repo, run[0].Issue.Number, from, from)
-		}
 		r.logf("dry-run: %s %s#%d agent %s effort %s bundle %d", startWord, run[0].Repo, run[0].Issue.Number, who, effort, len(run))
 		for _, iss := range run {
 			r.logf("dry-run: %s#%d: %s", iss.Repo, iss.Issue.Number, iss.Issue.Title)

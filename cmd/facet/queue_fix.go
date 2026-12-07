@@ -437,6 +437,39 @@ func (r *queueRunner) forgetStarted(iss queuedIssue) {
 	r.saveState()
 }
 
+// releaseUnblocked makes an issue startable again when its run left no pull
+// request, the queue added the block label, and a person removed that label
+// since: the listed issue no longer carries it. Its done mark and started
+// record go, and its no-pull-request count begins again (#600).
+func (r *queueRunner) releaseUnblocked(issues []queuedIssue) {
+	fix := r.cfg.Fix
+	if r.dry || r.state == nil || fix == nil || fix.BlockLabel == "" {
+		return
+	}
+	var released []string
+	r.mu.Lock()
+	for _, iss := range issues {
+		k := iss.key()
+		rec := r.state.NoPR[k]
+		if rec == nil || !rec.Blocked || r.inflight[k] || hasLabel(&iss.Issue, fix.BlockLabel) {
+			continue
+		}
+		delete(r.state.NoPR, k)
+		delete(r.state.Started, k)
+		delete(r.state.Done, k)
+		delete(r.done, k)
+		delete(r.retryAt, k)
+		released = append(released, k)
+	}
+	r.mu.Unlock()
+	for _, k := range released {
+		r.logf("queue: %s: the %s label was removed; starting it again", k, fix.BlockLabel)
+	}
+	if len(released) > 0 {
+		r.saveState()
+	}
+}
+
 // startedKeep is how long a started issue with no open pull request stays
 // in the state. Its agent may still be about to open one.
 const startedKeep = 24 * time.Hour
@@ -478,7 +511,7 @@ func (r *queueRunner) block(ctx context.Context, iss queuedIssue, pr ghx.OpenPR,
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": strconv.Itoa(pr.Number), "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }
@@ -521,7 +554,7 @@ func (r *queueRunner) fixGate(ctx context.Context, job *fixJob) error {
 	delete(vars, "prompt")
 	stop := r.pulseHeartbeat(ctx)
 	defer stop()
-	return r.runCmd(ctx, "", expandArgv(gate, vars), nil)
+	return r.runBounded(ctx, expandArgv(gate, vars))
 }
 
 // tryFix gates and starts one fix run. It answers like tick.
@@ -621,12 +654,18 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 	r.logf("queue: fix %s PR #%d: %s, try %d of %d, in %s", k, job.pr.Number, job.reason, job.try, r.cfg.Fix.Tries, ws)
 	why := fmt.Sprintf("PR #%d (%s, try %d): %s", job.pr.Number, job.reason, job.try, commandSummary(r.cfg.Fix.Command, argv))
 	startedAt := r.env.now()
-	defer r.clearActive([]queuedIssue{job.iss})
+	stopped := false
+	defer func() {
+		if !stopped {
+			r.clearActive([]queuedIssue{job.iss})
+		}
+	}()
 	defer r.forgetRunListings([]queuedIssue{job.iss})
 	defer r.cleanBuildOutput(ws, k)
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive([]queuedIssue{job.iss}, pid)
 	})
+	stopped = err != nil && ctx.Err() != nil
 	var exitErr *exec.ExitError
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -754,7 +793,7 @@ func (r *queueRunner) blockFailed(ctx context.Context, iss queuedIssue, tries in
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": "", "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s#%d notify: %v", iss.Repo, iss.Issue.Number, err)
 	}
 }
@@ -870,7 +909,7 @@ func (r *queueRunner) blockNoPR(ctx context.Context, iss queuedIssue, count int)
 		return
 	}
 	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "pr": "", "reason": reason}
-	if err := r.runCmd(ctx, "", expandArgv(fix.Notify, vars), nil); err != nil {
+	if err := r.runBounded(ctx, expandArgv(fix.Notify, vars)); err != nil {
 		r.logf("queue: %s notify: %v", k, err)
 	}
 }
