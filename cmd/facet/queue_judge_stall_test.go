@@ -186,3 +186,34 @@ func TestStallReason(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueStallClockSurvivesARestart(t *testing.T) {
+	g := newStallRig(t, noChecksPR())
+	g.scan(0)
+	// A restart halfway keeps the clock: the notice is due at two hours of
+	// the first sighting, not two hours after the restart.
+	g.scan(stallAfter - time.Minute)
+	restart := func() {
+		r, err := newQueueRunner(g.r.cfg, g.r.env, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.r = r
+	}
+	restart()
+	g.scan(2 * time.Minute)
+	if g.count(g.notify) != 1 {
+		t.Fatalf("notify rows after a restart = %d, want 1", g.count(g.notify))
+	}
+	// Every later restart finds the report in the state file.
+	for i := 0; i < 3; i++ {
+		restart()
+		g.scan(prListTTL + time.Second)
+	}
+	if g.count(g.notify) != 1 || g.count(g.rows) != 1 {
+		t.Fatalf("notify rows = %d, decision rows = %d, want 1 each", g.count(g.notify), g.count(g.rows))
+	}
+	if hb := g.r.heartbeatSnapshot(); len(hb.StalledPRs) != 1 {
+		t.Fatalf("heartbeat stalled = %+v", hb.StalledPRs)
+	}
+}
