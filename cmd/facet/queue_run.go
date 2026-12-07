@@ -743,6 +743,7 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 	r.releaseUnblocked(issues)
 	ranked := orderQueued(issues, projects)
 	r.recordBlockedSkips(ranked)
+	r.recordAuthorSkips(ranked)
 	skip := map[string]bool{}
 	// The census is written after the pick, from what the pick read.
 	defer func() { r.writeCensus(ranked, skip, projects) }()
@@ -1012,6 +1013,9 @@ func (r *queueRunner) listingPausedUntil() time.Time {
 // blocked reads the runner maps. The caller holds r.mu.
 func (r *queueRunner) blocked(iss queuedIssue, now time.Time) bool {
 	k := iss.key()
+	if r.authorWhy(iss) != "" {
+		return true
+	}
 	if r.done[k] || r.inflight[k] {
 		return true
 	}

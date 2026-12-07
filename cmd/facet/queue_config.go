@@ -60,6 +60,9 @@ type queueConfig struct {
 	// Lanes is nil when the config has no lanes block. Every lane is open
 	// then.
 	Lanes *queueLanes
+	// Authors says whose issues may start. normalize always sets it; nil
+	// (a struct built by hand) allows every author.
+	Authors *queueAuthors
 	// Serialize is nil when the config has no serialize block. Landing then
 	// does not serialize on shared files.
 	Serialize *queueSerialize
@@ -171,6 +174,7 @@ type queueFile struct {
 	Fix          *queueFixFile        `json:"fix"`
 	Decisions    string               `json:"decisions"`
 	Lanes        *queueLanesFile      `json:"lanes"`
+	Authors      *queueAuthorsFile    `json:"authors"`
 	Serialize    *queueSerializeFile  `json:"serialize"`
 	Cap          *queueCapFile        `json:"cap"`
 	Manual       *mergehold.File      `json:"manualMerge"`
@@ -191,7 +195,7 @@ func loadQueueConfig(path string) (queueConfig, error) {
 	dec.DisallowUnknownFields()
 	var raw queueFile
 	if err := dec.Decode(&raw); err != nil {
-		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, serialize, cap, heartbeat, disk, maxWaitingCI, census, slots, sessionCap, manualMerge", path, err)
+		return queueConfig{}, fmt.Errorf("queue config %s: %w\nfix: the fields are max, per_repo, hold, gate, wait, label, priorities, repos, prompt, agents, effort, state, fix, decisions, lanes, authors, serialize, cap, heartbeat, disk, maxWaitingCI, census, slots, sessionCap, manualMerge", path, err)
 	}
 	if dec.More() {
 		return queueConfig{}, fmt.Errorf("queue config %s: extra data after the JSON value\nfix: the file must be one JSON object", path)
@@ -269,6 +273,10 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		cfg.Decisions = p
 	}
 	cfg.Lanes, err = normalizeLanes(f.Lanes)
+	if err != nil {
+		return queueConfig{}, err
+	}
+	cfg.Authors, err = normalizeAuthors(f.Authors)
 	if err != nil {
 		return queueConfig{}, err
 	}
