@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -65,6 +66,10 @@ type queueEnv struct {
 	// fallback: a non-success conclusion other than neutral or skipped
 	// is not green.
 	requiredChecks func(repo, branch string) (names []string, known bool, err error)
+	// baseRuns lists the recent workflow runs on a base branch. The queue
+	// lands nothing in a repository while the branch is red. Nil skips
+	// that check.
+	baseRuns func(repo, branch string) ([]ghx.BranchRun, error)
 	// viewer is the login of the account the queue runs as. A pull request
 	// is the queue's only when that account opened it. Nil means the
 	// account cannot be read, and no pull request is the queue's.
@@ -119,6 +124,7 @@ func realQueueEnv() queueEnv {
 		disableAutoMerge: ghx.CLI{}.DisableAutoMerge,
 		compareFiles:     ghx.CLI{}.CompareFiles,
 		requiredChecks:   ghx.CLI{}.RequiredChecks,
+		baseRuns:         ghx.CLI{}.BranchRuns,
 		viewer:           ghx.CLI{}.Viewer,
 		issue:            func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
 		spawn:            prepareWorkspace,
@@ -190,7 +196,9 @@ func runArgvTracked(ctx context.Context, dir string, argv, env []string, onStart
 		cmd.Env = append(os.Environ(), env...)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var stoppedAt atomic.Int64
 	cmd.Cancel = func() error {
+		stoppedAt.Store(time.Now().UnixNano())
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 	}
 	cmd.WaitDelay = queueStopGrace
@@ -212,10 +220,36 @@ func runArgvTracked(ctx context.Context, dir string, argv, env []string, onStart
 		}()
 	}
 	err := cmd.Wait()
+	if at := stoppedAt.Load(); at != 0 {
+		killGroupAfter(cmd.Process.Pid, time.Unix(0, at).Add(queueStopGrace))
+	}
 	if saved != nil {
 		<-saved
 	}
 	return err
+}
+
+// killGroupAfter waits until the process group pgid has no process left or
+// deadline has passed. If the group is still alive then, it sends SIGKILL to
+// the whole group: WaitDelay kills the group leader only, and a child that
+// ignores SIGTERM would survive it.
+func killGroupAfter(pgid int, deadline time.Time) {
+	for processGroupAlive(pgid) {
+		if !time.Now().Before(deadline) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// runBounded is runCmd with queueCommandTimeout: for the gate, the fix gate,
+// a cap pass and a notify command. The timeout stops only the command; ctx
+// stays the queue's own, so a caller still tells a stop from a timeout.
+func (r *queueRunner) runBounded(ctx context.Context, argv []string) error {
+	cctx, cancel := context.WithTimeout(ctx, queueCommandTimeout)
+	defer cancel()
+	return r.runCmd(cctx, "", argv, nil)
 }
 
 func (r *queueRunner) runCmd(ctx context.Context, dir string, argv []string, onStart func(pid int)) error {
@@ -274,8 +308,14 @@ func gateExit(err error) int {
 }
 
 // queueStopGrace is how long a command has to exit after the queue stops
-// it, before it is killed.
-const queueStopGrace = 10 * time.Second
+// it, before it is killed. A variable so a test can shorten it.
+var queueStopGrace = 10 * time.Second
+
+// queueCommandTimeout is how long the gate, the fix gate, a cap pass or a
+// notify command may run before it is stopped. A hung one would otherwise
+// block the queue for good while its heartbeat stays fresh. A variable so a
+// test can shorten it.
+var queueCommandTimeout = 10 * time.Minute
 
 type queueRunner struct {
 	cfg         queueConfig
@@ -337,6 +377,8 @@ type queueRunner struct {
 	// A ruleset does not change between ticks, and reading it every tick
 	// would spend the shared GitHub limit.
 	rules map[string]checkRules
+	// baseHolds caches the red reason of a base branch for baseRunTTL.
+	baseHolds map[string]cachedBaseHold
 	// dry is set by --dry-run: no label is added and no state is written.
 	dry bool
 	// capSeen and capPass are this round's passes results, one per
@@ -421,6 +463,7 @@ func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, erro
 		stalls:          map[string]*stallWatch{},
 		mergeMethods:    map[string]cachedMergeMethod{},
 		rules:           map[string]checkRules{},
+		baseHolds:       map[string]cachedBaseHold{},
 		active:          map[string]heartbeatRun{},
 		listFailSince:   map[string]time.Time{},
 		dry:             dry,
@@ -689,6 +732,7 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 	if err != nil {
 		return nil, err
 	}
+	r.releaseUnblocked(issues)
 	ranked := orderQueued(issues, projects)
 	r.recordBlockedSkips(ranked)
 	skip := map[string]bool{}
@@ -755,7 +799,7 @@ func (r *queueRunner) recordBlockedSkips(ranked []queuedIssue) {
 			continue
 		}
 		if r.done[k] {
-			skipped = append(skipped, skipEntry{iss: iss, why: "already started in this process"})
+			skipped = append(skipped, skipEntry{iss: iss, why: "already started in this process (mark kept in the state file for up to 24 h)"})
 			continue
 		}
 		if pgid, alive := r.activeAgentAliveLocked(k); alive {
@@ -1059,7 +1103,7 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 	}
 	stop := r.pulseHeartbeat(ctx)
 	defer stop()
-	return r.runCmd(ctx, "", gateArgv(r.cfg, run, effort), nil)
+	return r.runBounded(ctx, gateArgv(r.cfg, run, effort))
 }
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
@@ -1150,7 +1194,13 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
 	startedAt := r.env.now()
-	defer r.clearActive(run)
+	stopped := false
+	defer func() {
+		// A run stopped with the queue keeps its record for the next start to judge.
+		if !stopped {
+			r.clearActive(run)
+		}
+	}()
 	defer r.forgetRunListings(run)
 	defer r.cleanBuildOutput(ws, iss.key())
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -1166,6 +1216,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.recordActive(run, pid)
 	})
 	stopRun()
+	stopped = err != nil && ctx.Err() != nil
 	if tokens := <-capped; tokens > 0 && ctx.Err() == nil {
 		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent ended at %d tokens, past the session cap", iss.Repo, iss.Issue.Number, tokens)

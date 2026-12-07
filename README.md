@@ -564,8 +564,10 @@ and is the whole label. Each start is logged with the bundle size.
 
 The agent starts in the workspace directory, in a process group of its
 own, so a signal it sends its own group does not stop the queue. When the
-queue stops, it sends the agent's group SIGTERM, and SIGKILL after 10
-seconds. The agent, and a fix run (below), has `FACET_QUEUE_RUN=1` in its
+queue stops, it sends the agent's group SIGTERM, and SIGKILL to the whole
+group after 10 seconds. A stop is no failed try, and the agent's record in the
+state file stays. The gate, the fix gate, a cap pass, a pace command and a
+notify command are stopped after 10 minutes. The agent, and a fix run (below), has `FACET_QUEUE_RUN=1` in its
 environment, whatever the queue inherited, so a tool it starts can tell it
 runs inside a queue run and end with it rather than outlive it. The gate and
 the other commands the queue runs do not get it. The `CLAUDE.md` there is the one
@@ -604,8 +606,9 @@ request on the issue's branch and keeps the queue label has made no progress.
 The second such exit for one issue adds `fix.blockLabel`, comments why and what
 to do, and runs `fix.notify`. The count is in the state file (`no_pr`), so a
 restart keeps it. A pull request on the branch, a closed issue or a removed
-queue label clears it, and so does starting the issue again after a person
-removed the block label. Exit 75 is not counted. Only the first issue of a
+queue label clears it. When a person removes the block label, the queue drops
+the issue's `done` record at the next tick, starts it again and counts from
+zero; it does not wait for `startedKeep`. Exit 75 is not counted. Only the first issue of a
 bundle is counted. Nothing is counted when the issue or the pull requests
 cannot be read, or when `fix` is not set. Remove the queue
 label when the work is done; the next run of `facet queue` starts an agent
@@ -1130,6 +1133,16 @@ matching file, no other queue pull request touching a matching file in that
 repository is landed: the oldest lands first, and the others wait and are
 logged once (`waits for #<pr>, shared file <path>`). `--dry-run` lists the
 waits.
+
+**Nothing lands while the base branch is red.** The queue reads each
+repository's recent workflow runs on the base branch (`gh run list`, cached
+for a minute). Each workflow is judged by its latest finished run. A run in
+progress does not clear an earlier failure; a cancelled or skipped run is
+passed over for the run before it. While any workflow is red, or the runs
+cannot be read, the queue neither updates nor merges a pull request in that
+repository. It logs the reason once per state (`main is red (...)`). A pull
+request whose issue carries the `fixes-main` label is the exception, so a fix
+can recover a broken base.
 
 | `fix` field | |
 | --- | --- |
