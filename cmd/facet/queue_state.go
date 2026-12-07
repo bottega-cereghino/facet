@@ -44,6 +44,10 @@ type queueState struct {
 	// Failed records issues the queue blocked after repeated agent or spawn
 	// failures, cleared when the issue is started again.
 	Failed map[string]bool `json:"failed,omitempty"`
+	// Stalls is the stall clock of each queue pull request that is not
+	// landing, keyed by repo#pr, so a restart neither starts the 2 hour
+	// clock again nor posts the notice a second time.
+	Stalls map[string]*stallRecord `json:"stalls,omitempty"`
 }
 
 // noPRRecord is one issue's count of exits without a pull request. Blocked
@@ -98,6 +102,9 @@ type fixRecord struct {
 	Runs    int       `json:"runs"`
 	Last    time.Time `json:"last"`
 	Blocked bool      `json:"blocked,omitempty"`
+	// Cleared is set on a record started again after a block whose checks
+	// turned green. A record clears once.
+	Cleared bool `json:"cleared,omitempty"`
 	// Head is the pull request's head when the first fix run of this
 	// record started. The suppression check reads the diff from Head to
 	// the head now, so a later try is judged with the earlier one.
@@ -115,6 +122,7 @@ func newQueueState() *queueState {
 		ActiveAt: map[string]time.Time{},
 		NoPR:     map[string]*noPRRecord{},
 		Failed:   map[string]bool{},
+		Stalls:   map[string]*stallRecord{},
 	}
 }
 
@@ -159,6 +167,9 @@ func loadQueueState(path string) (*queueState, error) {
 	}
 	if st.Failed == nil {
 		st.Failed = map[string]bool{}
+	}
+	if st.Stalls == nil {
+		st.Stalls = map[string]*stallRecord{}
 	}
 	return st, nil
 }

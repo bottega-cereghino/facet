@@ -406,7 +406,7 @@ func TestQueueSerializeSkipsUnlandableOlderPR(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Blocked: true}
+				st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Blocked: true, Cleared: true}
 				if err := st.save(statePath); err != nil {
 					t.Fatal(err)
 				}

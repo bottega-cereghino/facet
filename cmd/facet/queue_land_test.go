@@ -448,8 +448,12 @@ func TestLandableChecks(t *testing.T) {
 	if ok, _ := landableChecks(skipped, nil, false); !ok {
 		t.Fatal("an unreadable skipped check should pass")
 	}
-	if ok, why := landableChecks(skipped, []string{"ci"}, true); ok || why != "ci is SKIPPED" {
+	if ok, why := landableChecks(skipped, []string{"ci"}, true); !ok {
 		t.Fatalf("required skipped = %v %q", ok, why)
+	}
+	neutralReq := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "NEUTRAL")}}
+	if ok, why := landableChecks(neutralReq, []string{"ci"}, true); ok || why != "ci is NEUTRAL" {
+		t.Fatalf("required neutral = %v %q", ok, why)
 	}
 	missing := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "SUCCESS")}}
 	if ok, why := landableChecks(missing, []string{"ci", "lint"}, true); ok || why != "lint is missing" {
@@ -724,7 +728,7 @@ func TestQueueListsARepositoryOnlyWhenItsIssuesCanAct(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Started["acme/other#2"] = startedIssue{Repo: "acme/other", Number: 2, At: time.Now().Add(-48 * time.Hour)}
-	st.Fixes["acme/other#2"] = &fixRecord{PR: 12, Runs: 2, Blocked: true}
+	st.Fixes["acme/other#2"] = &fixRecord{PR: 12, Runs: 2, Blocked: true, Cleared: true}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +818,7 @@ func TestQueueKeepsABlockedIssueBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true}
+	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true, Cleared: true}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
@@ -1101,4 +1105,196 @@ func TestQueueRecordsTheActiveAgentWithItsStartTime(t *testing.T) {
 		return err == nil && st.Active["acme/widgets#5"] == 0 && !at
 	})
 	s.stop(t)
+}
+
+func baseRun(id int, workflow, status, conclusion, at string) ghx.BranchRun {
+	return ghx.BranchRun{ID: id, WorkflowName: workflow, Status: status, Conclusion: conclusion, CreatedAt: at}
+}
+
+func TestBaseRedReason(t *testing.T) {
+	cases := []struct {
+		name string
+		runs []ghx.BranchRun
+		red  bool
+	}{
+		{"no runs", nil, false},
+		{"latest finished run passed", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "failure", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "completed", "success", "2026-01-02T00:00:00Z"),
+		}, false},
+		{"latest finished run failed", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "success", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "completed", "failure", "2026-01-02T00:00:00Z"),
+		}, true},
+		{"in progress after a failed run stays red", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "failure", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "in_progress", "", "2026-01-02T00:00:00Z"),
+		}, true},
+		{"in progress after a passed run stays green", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "success", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "in_progress", "", "2026-01-02T00:00:00Z"),
+		}, false},
+		{"a cancelled run is passed over for the passed run before it", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "success", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "completed", "cancelled", "2026-01-02T00:00:00Z"),
+		}, false},
+		{"a cancelled run is passed over for the failed run before it", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "failure", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "completed", "cancelled", "2026-01-02T00:00:00Z"),
+		}, true},
+		{"one red workflow is enough", []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "success", "2026-01-02T00:00:00Z"),
+			baseRun(2, "security", "completed", "failure", "2026-01-01T00:00:00Z"),
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := baseRedReason(c.runs) != ""; got != c.red {
+				t.Fatalf("red = %v, want %v: %q", got, c.red, baseRedReason(c.runs))
+			}
+		})
+	}
+}
+
+func redBaseRuns() []ghx.BranchRun {
+	return []ghx.BranchRun{
+		baseRun(1, "ci", "completed", "failure", "2026-01-01T00:00:00Z"),
+		baseRun(2, "ci", "in_progress", "", "2026-01-02T00:00:00Z"),
+	}
+}
+
+// startLandQueue runs a queue with one green PR and the given base runs.
+func startLandQueue(t *testing.T, runs func() []ghx.BranchRun, issue func(string, int) (*ghx.Issue, error)) (*queueRun, *landCalls, *countCalls) {
+	t.Helper()
+	cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+	seedState(t, cfg.State, []int{1}, nil)
+	land := &landCalls{}
+	ticks := &countCalls{}
+	env := queueEnv{
+		list: func(repo, _ string) ([]ghx.Issue, error) { ticks.add(repo); return nil, nil },
+		prs:  staticPRs(landPR(11, "feature/1-bell", "CLEAN")),
+		baseRuns: func(string, string) ([]ghx.BranchRun, error) {
+			return runs(), nil
+		},
+		issue: issue,
+	}
+	return startQueue(t, cfg, land.env(env)), land, ticks
+}
+
+func TestQueueLandsNothingWhileBaseIsRedAndLogsOnce(t *testing.T) {
+	s, land, ticks := startLandQueue(t, redBaseRuns, nil)
+	waitFor(t, "the hold and several rounds", func() bool {
+		return ticks.get("acme/widgets") >= 5 && strings.Contains(s.buf.String(), "is red")
+	})
+	s.stop(t)
+	if len(land.list()) != 0 {
+		t.Fatalf("landed or updated while main is red: %q", land.list())
+	}
+	if n := strings.Count(s.buf.String(), "main is red"); n != 1 {
+		t.Fatalf("logged %d times, want once:\n%s", n, s.buf.String())
+	}
+}
+
+func TestQueueLandsWhenTheLatestFinishedRunIsGreenAfterASupersededCancel(t *testing.T) {
+	runs := func() []ghx.BranchRun {
+		return []ghx.BranchRun{
+			baseRun(1, "ci", "completed", "success", "2026-01-01T00:00:00Z"),
+			baseRun(2, "ci", "completed", "cancelled", "2026-01-02T00:00:00Z"),
+		}
+	}
+	s, land, _ := startLandQueue(t, runs, nil)
+	waitFor(t, "the merge", func() bool { return len(land.list()) >= 1 })
+	s.stop(t)
+	if got := land.list(); len(got) != 1 || !strings.HasPrefix(got[0], "merge acme/widgets#11") {
+		t.Fatalf("calls = %q", got)
+	}
+}
+
+func TestQueueLandsAfterBaseTurnsGreen(t *testing.T) {
+	var green atomic.Bool
+	var now atomic.Value
+	now.Store(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+	seedState(t, cfg.State, []int{1}, nil)
+	land := &landCalls{}
+	s := startQueue(t, cfg, land.env(queueEnv{
+		list: noIssues,
+		prs:  staticPRs(landPR(11, "feature/1-bell", "CLEAN")),
+		now:  func() time.Time { return now.Load().(time.Time) },
+		baseRuns: func(string, string) ([]ghx.BranchRun, error) {
+			if green.Load() {
+				return []ghx.BranchRun{baseRun(3, "ci", "completed", "success", "2026-01-03T00:00:00Z")}, nil
+			}
+			return redBaseRuns(), nil
+		},
+	}))
+	waitFor(t, "the hold", func() bool { return strings.Contains(s.buf.String(), "is red") })
+	if len(land.list()) != 0 {
+		t.Fatalf("landed while red: %q", land.list())
+	}
+	green.Store(true)
+	now.Store(now.Load().(time.Time).Add(baseRunTTL + prListTTL + time.Second))
+	waitFor(t, "the merge after main is green", func() bool { return len(land.list()) >= 1 })
+	s.stop(t)
+}
+
+func TestQueueLandsAFixOfMainWhileBaseIsRed(t *testing.T) {
+	issue := func(_ string, n int) (*ghx.Issue, error) {
+		return &ghx.Issue{Number: n, State: "OPEN", Labels: []ghx.Label{{Name: "next"}, {Name: mainFixLabel}}}, nil
+	}
+	s, land, _ := startLandQueue(t, redBaseRuns, issue)
+	waitFor(t, "the merge", func() bool { return len(land.list()) >= 1 })
+	s.stop(t)
+	if got := land.list(); len(got) != 1 || !strings.HasPrefix(got[0], "merge acme/widgets#11") {
+		t.Fatalf("calls = %q", got)
+	}
+}
+
+func TestQueueClearsABlockedFixRecordOnceWhenGreen(t *testing.T) {
+	cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+	seedState(t, cfg.State, []int{1}, nil)
+	st, err := loadQueueState(cfg.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true}
+	if err := st.save(cfg.State); err != nil {
+		t.Fatal(err)
+	}
+	s := startQueue(t, cfg, queueEnv{list: noIssues, prs: staticPRs(greenPR(11, "feature/1-bell"))})
+	waitFor(t, "the record cleared", func() bool {
+		got, err := loadQueueState(cfg.State)
+		rec := got.Fixes["acme/widgets#1"]
+		return err == nil && rec != nil && rec.Cleared && !rec.Blocked && rec.Runs == 0
+	})
+	s.stop(t)
+}
+
+func TestQueueSpendsNoTryOnATimedOutCheck(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cfg := fixQueue(t, log)
+	seedState(t, cfg.State, []int{1}, nil)
+	pr := redPR(11, "feature/1-bell")
+	pr.Checks[0].Name = "tests"
+	pr.Checks[0].Conclusion = "TIMED_OUT"
+	s := startQueue(t, cfg, queueEnv{list: noIssues, prs: staticPRs(pr)})
+	waitFor(t, "the notice", func() bool { return strings.Contains(s.buf.String(), "tests is TIMED_OUT; not a fix try") })
+	s.stop(t)
+	if got := readLines(t, log); len(got) != 0 {
+		t.Fatalf("runs %q, want none", got)
+	}
+}
+
+func TestQueueMergesTheBaseBeforeFixingAConflict(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cfg := fixQueue(t, log)
+	seedState(t, cfg.State, []int{1}, nil)
+	land := &landCalls{}
+	s := startQueue(t, cfg, land.env(queueEnv{list: noIssues, prs: staticPRs(conflictingPR(11, "feature/1-bell"))}))
+	waitFor(t, "the update", func() bool { return len(land.list()) >= 1 })
+	time.Sleep(200 * time.Millisecond)
+	s.stop(t)
+	if got := readLines(t, log); len(got) != 0 {
+		t.Fatalf("runs %q, want no fix run after a clean update", got)
+	}
 }

@@ -158,6 +158,31 @@ func TestExit75IsNotCountedAsNoPR(t *testing.T) {
 	}
 }
 
+// A person removes the block label from an issue whose run left no pull
+// request: the issue is listed without it, and it is startable at once, not
+// after startedKeep (#600).
+func TestRemovingTheBlockLabelMakesTheIssueStartable(t *testing.T) {
+	w := &noPRWorld{}
+	r, _, _ := newNoPRRunner(t, w)
+	r.noteNoPR(context.Background(), noPRIssue())
+	r.noteNoPR(context.Background(), noPRIssue())
+	k := "acme/widgets#1"
+	r.markRunDone([]queuedIssue{noPRIssue()})
+	if !r.done[k] || r.state.Done[k].IsZero() {
+		t.Fatalf("run not marked done: %v %v", r.done, r.state.Done)
+	}
+	blockedIss := noPRIssue()
+	blockedIss.Issue.Labels = []ghx.Label{{Name: "next"}, {Name: r.cfg.Fix.BlockLabel}}
+	r.releaseUnblocked([]queuedIssue{blockedIss})
+	if !r.done[k] || r.state.NoPR[k] == nil {
+		t.Fatal("released while the block label is still on the issue")
+	}
+	r.releaseUnblocked([]queuedIssue{noPRIssue()})
+	if r.done[k] || len(r.state.Done) != 0 || len(r.state.NoPR) != 0 {
+		t.Fatalf("not released: done %v state %v nopr %v", r.done, r.state.Done, r.state.NoPR)
+	}
+}
+
 // An agent that exits 0 without a pull request, day after day: the count
 // must survive forgetStarted past startedKeep, or the issue is never blocked.
 func TestNoPRCountSurvivesForgetStartedWhileTheIssueIsListed(t *testing.T) {
