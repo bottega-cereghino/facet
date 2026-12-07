@@ -34,6 +34,8 @@ type queueEnv struct {
 	addLabel func(repo string, number int, label string) error
 	// comment posts a comment on an issue. Nil posts none.
 	comment func(repo string, number int, body string) error
+	// draft turns a pull request into a draft. Nil leaves it open.
+	draft func(repo string, number int) error
 	// updateBranch, mergeMethod, mergePR, behindBase and prFiles land a
 	// green queue pull request (fix.land) and serialize on shared files.
 	// Nil skips that step.
@@ -112,6 +114,7 @@ func realQueueEnv() queueEnv {
 			_, err := ghx.CLI{}.PostComment(repo, number, body)
 			return err
 		},
+		draft:            ghx.CLI{}.MarkPRDraft,
 		updateBranch:     ghx.CLI{}.UpdatePRBranch,
 		mergeMethod:      ghx.CLI{}.MergeMethod,
 		mergePR:          ghx.CLI{}.MergePR,

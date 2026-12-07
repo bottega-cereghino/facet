@@ -510,7 +510,7 @@ func TestQueueSerializesNestedLockfile(t *testing.T) {
 	}
 }
 
-// An older pull request whose issue a person blocked, unlabelled or closed
+// An older pull request whose issue a person blocked or closed
 // this round must not hold a younger one: the started record's labels are
 // from the start, not from now.
 func TestQueueSerializeSkipsOlderPRWhoseIssueChangedThisRound(t *testing.T) {
@@ -519,7 +519,6 @@ func TestQueueSerializeSkipsOlderPRWhoseIssueChangedThisRound(t *testing.T) {
 		issue ghx.Issue
 	}{
 		{"blocked", ghx.Issue{State: "OPEN", Labels: []ghx.Label{{Name: "next"}, {Name: "blocked"}}}},
-		{"unlabelled", ghx.Issue{State: "OPEN"}},
 		{"closed", ghx.Issue{State: "CLOSED", Labels: []ghx.Label{{Name: "next"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -249,6 +249,9 @@ func (r *queueRunner) judgeQueuePR(ctx context.Context, iss queuedIssue, pr ghx.
 	}
 	r.mu.Unlock()
 	// Blocked stays blocked: the issue is a person's now.
+	if !blocked && r.draftUnqueued(iss, pr, verdict) {
+		return nil
+	}
 	if blocked || verdict == prPending || settling {
 		return nil
 	}

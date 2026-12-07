@@ -141,11 +141,32 @@ func (r *queueRunner) viewerLogin() (string, error) {
 }
 
 // touchStop is why the queue must leave iss's pull request alone now, or
-// "" when it may fix, update or merge it. The issue is read again, once per
+// "" when it may fix or start work on it. The issue is read again, once per
 // round, right before such an act: one closed, without the queue label, or
 // carrying the block label is a person's call now. An issue that cannot be
 // read is not touched either.
 func (r *queueRunner) touchStop(iss queuedIssue) string {
+	return r.noteTouch(iss, r.roundStop(iss))
+}
+
+// landStop is touchStop for a landing: a missing queue label does not stop
+// it, because removing the label pauses new and fix runs and must not
+// orphan a green pull request. A closed or blocked issue, or one that
+// cannot be read, still does.
+func (r *queueRunner) landStop(iss queuedIssue) string {
+	why := r.roundStop(iss)
+	if why == r.noLabelWhy() {
+		why = ""
+	}
+	return r.noteTouch(iss, why)
+}
+
+func (r *queueRunner) noLabelWhy() string {
+	return "the issue no longer carries the " + r.cfg.Label + " label"
+}
+
+// roundStop is the reading of the issue for this round, kept per issue.
+func (r *queueRunner) roundStop(iss queuedIssue) string {
 	k := iss.key()
 	r.mu.Lock()
 	why, ok := r.issueRound[k]
@@ -157,6 +178,11 @@ func (r *queueRunner) touchStop(iss queuedIssue) string {
 	r.mu.Lock()
 	r.issueRound[k] = why
 	r.mu.Unlock()
+	return why
+}
+
+func (r *queueRunner) noteTouch(iss queuedIssue, why string) string {
+	k := iss.key()
 	if why != "" {
 		r.noteOnce(k+" touch", why, func() {
 			r.logf("queue: %s: %s; leaving its pull request alone", k, why)
@@ -185,7 +211,7 @@ func (r *queueRunner) readTouchStop(iss queuedIssue) string {
 	}
 	labels := got.LabelNames()
 	if !hasLabelFold(labels, r.cfg.Label) {
-		return "the issue no longer carries the " + r.cfg.Label + " label"
+		return r.noLabelWhy()
 	}
 	if r.cfg.Fix != nil && hasLabelFold(labels, r.cfg.Fix.BlockLabel) {
 		return "the issue is labelled " + r.cfg.Fix.BlockLabel

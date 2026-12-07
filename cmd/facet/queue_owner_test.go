@@ -167,16 +167,16 @@ func TestAuthorIsApp(t *testing.T) {
 }
 
 // The issue is read again before its pull request is fixed, updated or
-// merged. Closed, without the queue label, or labelled blocked, the pull
-// request is left alone.
-func TestQueueLeavesAPRAloneOnceItsIssueIsClosedUnlabelledOrBlocked(t *testing.T) {
+// merged. Closed, or labelled blocked, the pull request is left alone.
+// Without the queue label it is not fixed or started, but a green one still
+// lands (see TestQueueLandsAGreenPRWhoseIssueLostTheLabel).
+func TestQueueLeavesAPRAloneOnceItsIssueIsClosedOrBlocked(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		issue ghx.Issue
 		why   string
 	}{
 		{"closed", ghx.Issue{State: "CLOSED", Labels: []ghx.Label{{Name: "next"}}}, "the issue is closed"},
-		{"label gone", ghx.Issue{State: "OPEN"}, "no longer carries the next label"},
 		{"blocked", ghx.Issue{State: "OPEN", Labels: []ghx.Label{{Name: "next"}, {Name: "Blocked"}}}, "the issue is labelled blocked"},
 		{"unreadable", ghx.Issue{}, "the issue cannot be read"},
 	} {
