@@ -185,10 +185,10 @@ func newQueueMigrateStateCmd() *cobra.Command {
 				return err
 			}
 			if moved == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "queue state: every key is already canonical")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "queue state: every key is already canonical")
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "queue state: moved %d keys; backup %s\n", moved, backup)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "queue state: moved %d keys; backup %s\n", moved, backup)
 			return nil
 		},
 	}
