@@ -1069,10 +1069,10 @@ path above. One that is green and up to date is merged with the
 repository's own method, read from its settings (squash, merge or rebase,
 in that order of preference; squash where it is the only one allowed), and
 only at the head commit that was judged. A pull request is green for landing
-only when every latest check passed: success, or neutral or skipped for a
-check the base branch does not require. A cancelled, stale or unset check is
-not a pass, required or not, and neither is a skipped or missing required
-check. The queue reads the required names from the base branch's rules and
+only when every latest check passed: success or skipped (as on GitHub, so a
+path-filtered required job passes), or neutral for a check the base branch does
+not require. A cancelled, stale or unset check is not a pass, required or not,
+and neither is a missing required check. The queue reads the required names from the base branch's rules and
 from classic branch protection. A branch with neither requires nothing, and
 every check is still held to that rule; when they cannot be read, no check is
 taken as required and the same rule applies. A source GitHub answers with a
