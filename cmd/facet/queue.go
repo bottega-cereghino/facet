@@ -112,6 +112,7 @@ func newQueueCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "print what the next starts would take, without spawning or starting an agent")
 	cmd.AddCommand(newQueueStatusCmd())
 	cmd.AddCommand(newQueueReportCmd())
+	cmd.AddCommand(newQueueMigrateStateCmd())
 	return cmd
 }
 

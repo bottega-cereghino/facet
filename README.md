@@ -725,6 +725,15 @@ a pull request is judged only in a repository whose pull requests the tick
 listed. Where the tick did not list them, the issue gets the reason that
 follows from what is known.
 
+### `facet queue migrate-state`
+
+After an organisation move or a rename, state keys that still carry the old
+owner or name hide those issues and pull requests from the queue. Stop the
+queue, then run `facet queue migrate-state [--config FILE]`: it asks GitHub
+for each repository's canonical `owner/name`, writes a backup
+(`<state>.bak-<time>`), and re-keys every record. It refuses while a queue
+holds the state lock, and when two records would share one key.
+
 ### Heartbeat and `facet queue status`
 
 When `heartbeat` is set in the config, the queue writes one JSON object

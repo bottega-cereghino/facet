@@ -31,3 +31,15 @@ func TestParseRESTIssueTakesThePageURL(t *testing.T) {
 		t.Errorf("parsed %+v", iss)
 	}
 }
+
+func TestParseCanonicalRepoTakesFullName(t *testing.T) {
+	got, err := parseCanonicalRepo([]byte(`{"name":"platform","full_name":"new-org/platform"}`))
+	if err != nil || got != "new-org/platform" {
+		t.Fatalf("got %q, %v; want new-org/platform", got, err)
+	}
+	for _, body := range []string{`{}`, `{"full_name":"noslash"}`, `not json`} {
+		if _, err := parseCanonicalRepo([]byte(body)); err == nil {
+			t.Errorf("body %q: want an error", body)
+		}
+	}
+}
