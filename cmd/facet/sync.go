@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -57,12 +58,13 @@ func runSync(path string, prune, bootstrap, viaMirror, noWorktree bool) error {
 		return err
 	}
 	rep := workspace.Reporter{W: os.Stdout}
-	return workspace.Sync(roots, ws, git, rep, workspace.SyncOptions{
+	_, err = workspace.Sync(roots, ws, git, rep, workspace.SyncOptions{
 		Prune:     prune,
 		Bootstrap: bootstrap,
 		Source:    sourceFor(viaMirror, rep),
 		Worktrees: !noWorktree,
 	})
+	return err
 }
 
 // sourceFor picks where clones come from: straight off the forge, or hardlinked
@@ -105,10 +107,11 @@ func runRestore(noWorktree bool) error {
 		return err
 	}
 	rep := workspace.Reporter{W: os.Stdout}
+	var errs []error
 	for _, dir := range dirs {
-		if err := workspace.Sync(roots, dir, git, rep, workspace.SyncOptions{Bootstrap: true, Worktrees: !noWorktree}); err != nil {
-			return fmt.Errorf("%s: %w", dir, err)
+		if _, err := workspace.Sync(roots, dir, git, rep, workspace.SyncOptions{Bootstrap: true, Worktrees: !noWorktree}); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", dir, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

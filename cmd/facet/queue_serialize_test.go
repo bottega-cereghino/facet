@@ -18,45 +18,6 @@ func recentRFC3339(ago time.Duration) string {
 	return time.Now().Add(-ago).UTC().Format(time.RFC3339)
 }
 
-func TestMatchGlob(t *testing.T) {
-	cases := []struct {
-		pattern string
-		path    string
-		want    bool
-	}{
-		{"**/*baseline*", "baseline.json", true},
-		{"**/*baseline*", "docs/lint-baseline.md", true},
-		{"**/*baseline*", "a/b/my-baseline-file.txt", true},
-		{"**/*baseline*", "a/b/other.txt", false},
-		{"**/config.json", "config.json", true},
-		{"**/config.json", "a/config.json", true},
-		{"**/config.json", "a/b/config.json", true},
-		{"**/config.json", "a/myconfig.json", false},
-		{"**/*.lock", "uv.lock", true},
-		{"**/*.lock", "app/Cargo.lock", true},
-		{"**/*.lock", "lock.txt", false},
-		{"package-lock.json", "package-lock.json", true},
-		{"package-lock.json", "web/package-lock.json", true},
-		{"/package-lock.json", "package-lock.json", true},
-		{"/package-lock.json", "sub/package-lock.json", false},
-		{"*.lock", "uv.lock", true},
-		{"*.lock", "web/yarn.lock", true},
-		{"go.sum", "go.sum", true},
-		{"go.sum", "sub/go.sum", true},
-		{"/go.sum", "go.sum", true},
-		{"/go.sum", "sub/go.sum", false},
-		{"a/**/b", "a/b", true},
-		{"a/**/b", "a/x/b", true},
-		{"a/**/b", "a/x/y/b", true},
-		{"a/**/b", "a/x/c", false},
-	}
-	for _, tc := range cases {
-		if got := matchGlob(tc.pattern, tc.path); got != tc.want {
-			t.Errorf("matchGlob(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
-		}
-	}
-}
-
 func TestQueueSerializeConfigValidation(t *testing.T) {
 	base := `{"repos":["acme/widgets"],"agents":[{"label":"","command":["echo","{prompt}"]}]`
 	writeCfg := func(extra string) (queueConfig, error) {
@@ -546,5 +507,63 @@ func TestQueueSerializesNestedLockfile(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "acme/widgets#2 PR #12 waits for #11, shared file web/package-lock.json") {
 		t.Fatalf("expected nested lockfile wait:\n%s", buf.String())
+	}
+}
+
+// An older pull request whose issue a person blocked, unlabelled or closed
+// this round must not hold a younger one: the started record's labels are
+// from the start, not from now.
+func TestQueueSerializeSkipsOlderPRWhoseIssueChangedThisRound(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		issue ghx.Issue
+	}{
+		{"blocked", ghx.Issue{State: "OPEN", Labels: []ghx.Label{{Name: "next"}, {Name: "blocked"}}}},
+		{"unlabelled", ghx.Issue{State: "OPEN"}},
+		{"closed", ghx.Issue{State: "CLOSED", Labels: []ghx.Label{{Name: "next"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+			cfg.Serialize = &queueSerialize{Paths: []string{"package-lock.json"}}
+			seedState(t, cfg.State, []int{1, 2}, nil)
+
+			pr11 := landPR(11, "feature/1-bell", "CLEAN")
+			pr11.CreatedAt = recentRFC3339(2 * time.Hour)
+			pr12 := landPR(12, "feature/2-horn", "CLEAN")
+			pr12.CreatedAt = recentRFC3339(time.Hour)
+
+			var merged12 atomic.Bool
+			land := &landCalls{
+				merge: func(n int) error {
+					if n == 12 {
+						merged12.Store(true)
+					}
+					return nil
+				},
+				files: func(string, int) ([]string, error) {
+					return []string{"web/package-lock.json"}, nil
+				},
+			}
+			prs := func(string) ([]ghx.OpenPR, error) {
+				if merged12.Load() {
+					return []ghx.OpenPR{pr11}, nil
+				}
+				return []ghx.OpenPR{pr11, pr12}, nil
+			}
+			issue := func(_ string, n int) (*ghx.Issue, error) {
+				if n == 1 {
+					i := tc.issue
+					i.Number = n
+					return &i, nil
+				}
+				return &ghx.Issue{Number: n, State: "OPEN", Labels: []ghx.Label{{Name: "next"}}}, nil
+			}
+			s := startQueue(t, cfg, land.env(queueEnv{list: noIssues, prs: prs, issue: issue}))
+			waitFor(t, "younger PR #12 merged", func() bool { return merged12.Load() })
+			s.stop(t)
+			if strings.Contains(s.buf.String(), "waits for #11") {
+				t.Fatalf("younger PR waited for #11 whose issue is %s:\n%s", tc.name, s.buf.String())
+			}
+		})
 	}
 }

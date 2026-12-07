@@ -42,7 +42,7 @@ func TestSyncBootstrapRefusesACloneThroughASymlinkOutOfTheProjectsRoot(t *testin
 			if err := m.Write(ws); err != nil {
 				t.Fatal(err)
 			}
-			err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Bootstrap: true})
+			_, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Bootstrap: true})
 			if err == nil || !strings.Contains(err.Error(), "outside the projects root") || !strings.Contains(err.Error(), "fix:") {
 				t.Fatalf("bootstrap accepted a clone through a symlink out of the projects root: %v", err)
 			}
@@ -86,7 +86,7 @@ func TestSyncBootstrapClonesUnderTheProjectsRoot(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Bootstrap: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Bootstrap: true}); err != nil {
 		t.Fatal(err)
 	}
 	for _, rel := range []string{"group/repo/README", "real/nested/README"} {

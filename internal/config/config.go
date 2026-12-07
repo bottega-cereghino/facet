@@ -28,8 +28,9 @@ type Roots struct {
 	Knowledge string
 }
 
-// Load resolves the roots from the environment, falling back to ~/Workspaces
-// and ~/Projects.
+// Load resolves the roots from the environment, falling back to ~/Workspaces,
+// ~/Projects, and $XDG_CONFIG_HOME/facet (default ~/.config/facet) for routing
+// and knowledge.
 func Load() (Roots, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -40,8 +41,10 @@ func Load() (Roots, error) {
 		Projects:   envOr("FACET_PROJECTS", filepath.Join(home, "Projects")),
 	}
 	r.Mirrors = envOr("FACET_MIRRORS", filepath.Join(r.Projects, ".mirrors"))
-	r.Routing = envOr("FACET_ROUTING", filepath.Join(r.Workspaces, ".tools", "routing.json"))
-	r.Knowledge = envOr("FACET_KNOWLEDGE", filepath.Join(r.Workspaces, ".knowledge"))
+	cfgDir := filepath.Join(envOr("XDG_CONFIG_HOME", filepath.Join(home, ".config")), "facet")
+
+	r.Routing = envOr("FACET_ROUTING", filepath.Join(cfgDir, "routing.json"))
+	r.Knowledge = envOr("FACET_KNOWLEDGE", filepath.Join(cfgDir, "knowledge"))
 	return r, nil
 }
 

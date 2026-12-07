@@ -275,3 +275,15 @@ func TestCommentEditRefusesWhenTheCommentCannotBeLookedUp(t *testing.T) {
 		t.Errorf("refusal does not print the fix:\n%s", err)
 	}
 }
+
+// GitHub lets any account with write access edit another author's comment; the
+// help must not promise otherwise.
+func TestCommentEditHelpDoesNotClaimOthersAreProtected(t *testing.T) {
+	help := newCommentEditCmd().Long
+	if strings.Contains(strings.ToLower(help), "cannot rewrite") {
+		t.Errorf("help falsely claims it cannot rewrite others' comments:\n%s", help)
+	}
+	if !strings.Contains(strings.ToLower(help), "write access") {
+		t.Errorf("help should note that write access can edit other authors' comments:\n%s", help)
+	}
+}

@@ -63,7 +63,7 @@ func TestQueueExampleConfigLoads(t *testing.T) {
 	if cfg.Lanes == nil || cfg.Lanes.Command[0] != "lanes" || filepath.Base(cfg.Lanes.Log) != "runs.jsonl" {
 		t.Fatalf("example lanes = %+v", cfg.Lanes)
 	}
-	if cfg.Agents[0].Label != "codex" || cfg.Agents[1].Label != "gemini" || cfg.Agents[2].Label != "" {
+	if cfg.Agents[0].Lane != "gemini" || cfg.Agents[1].Lane != "codex" || cfg.Agents[2].Lane != "claude" || !cfg.hasLanes() {
 		t.Fatalf("agents = %+v", cfg.Agents)
 	}
 	for _, a := range cfg.Agents {
@@ -2088,5 +2088,196 @@ func TestQueueGateSkipRepositoryHoldsTheWholeBundle(t *testing.T) {
 	s.stop(t)
 	if got := strings.Join(readLines(t, out), ","); got != "9" {
 		t.Fatalf("started %s, want only 9", got)
+	}
+}
+
+// A bundle's other issues have no branch of their own: the one pull request
+// closes them all. Its body counts as an open pull request for each of them
+// while the queue's account opened it.
+func TestQueueDoesNotRestartABundledIssueWhileItsPullRequestIsOpen(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Max = 3
+	issues := []ghx.Issue{
+		openIssue(1, "2026-01-01T00:00:00Z"),
+		openIssue(2, "2026-01-02T00:00:00Z"),
+		openIssue(3, "2026-01-03T00:00:00Z"),
+		openIssue(20, "2026-01-04T00:00:00Z"),
+	}
+	prs := []ghx.OpenPR{
+		{Number: 5, HeadRefName: "feature/1-bell", Author: ghx.User{Login: testViewer}, Body: "Closes #1\nCloses #2\nFixes #200\n"},
+		// A person's pull request does not count for #3, and #20 is not #2.
+		{Number: 6, HeadRefName: "person/x", Author: ghx.User{Login: "someone"}, Body: "Closes #3"},
+	}
+	var buf bytes.Buffer
+	err := dryQueue(context.Background(), cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return issues, nil },
+		prs:  func(string) ([]ghx.OpenPR, error) { return prs, nil },
+		out:  &buf,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if strings.Contains(got, "would start acme/widgets#2 ") || !strings.Contains(got, "would start acme/widgets#3") ||
+		!strings.Contains(got, "would start acme/widgets#20") {
+		t.Fatalf("dry-run =\n%s", got)
+	}
+}
+
+// A pull request listing taken before a run opened its pull request must
+// not outlive the run: a retry within the listing's life would not see it.
+func TestQueueForgetsTheListingWhenARunEnds(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	var mu sync.Mutex
+	var open []ghx.OpenPR
+	var out bytes.Buffer
+	r, err := newQueueRunner(cfg, ownerSeams(queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) { return nil, nil },
+		prs: func(string) ([]ghx.OpenPR, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]ghx.OpenPR(nil), open...), nil
+		},
+		spawn: func(string, int) (string, error) { return t.TempDir(), nil },
+		run: func(context.Context, string, []string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			open = append(open, ghx.OpenPR{Number: 5, HeadRefName: "feature/1-bell"})
+			return nil
+		},
+		out: &out,
+	}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.listPRs("acme/widgets"); err != nil || len(got) != 0 {
+		t.Fatalf("first listing = %v, %v", got, err)
+	}
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "m1")
+	// The next tick starts a new round; only the cache can still be stale.
+	r.mu.Lock()
+	r.round = map[string]prListing{}
+	r.mu.Unlock()
+	got, err := r.listPRs("acme/widgets")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("listing after the run = %v, %v; want the pull request the run opened\n%s", got, err, out.String())
+	}
+}
+
+func TestQueueLogsOpenPROncePerPR(t *testing.T) {
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	var out bytes.Buffer
+	var prNum atomic.Int32
+	prNum.Store(10)
+	r, err := newQueueRunner(cfg, queueEnv{
+		list: func(string, string) ([]ghx.Issue, error) {
+			return []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}, nil
+		},
+		prs: func(string) ([]ghx.OpenPR, error) {
+			return []ghx.OpenPR{{Number: int(prNum.Load()), HeadRefName: "feature/1-bell"}}, nil
+		},
+		out: &out,
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		r.mu.Lock()
+		r.round = map[string]prListing{}
+		r.mu.Unlock()
+		if run, err := r.candidate(context.Background()); err != nil || len(run) != 0 {
+			t.Fatalf("candidate = %v, %v", run, err)
+		}
+	}
+	msg := "acme/widgets#1 has an open pull request from feature/1-bell; not starting it again"
+	if got := strings.Count(out.String(), msg); got != 1 {
+		t.Fatalf("logged %d times for same PR, want 1:\n%s", got, out.String())
+	}
+	// A different pull request for the same issue logs once more.
+	prNum.Store(11)
+	r.forgetListing("acme/widgets")
+	r.mu.Lock()
+	r.round = map[string]prListing{}
+	r.mu.Unlock()
+	if run, err := r.candidate(context.Background()); err != nil || len(run) != 0 {
+		t.Fatalf("candidate after new PR = %v, %v", run, err)
+	}
+	if got := strings.Count(out.String(), msg); got != 2 {
+		t.Fatalf("logged %d times after new PR, want 2:\n%s", got, out.String())
+	}
+}
+
+func TestQueueDuplicateStartKeepsRunningPIDFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	pidPath := filepath.Join(home, queuePIDRelativePath)
+	if err := writeQueuePID(pidPath, 424242); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	release, err := lockQueueState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.State = statePath
+	err = runQueueWithLog(context.Background(), cfg, queueEnv{out: &bytes.Buffer{}}, "")
+	if err == nil || !strings.Contains(err.Error(), "is in use") {
+		t.Fatalf("duplicate start err = %v, want in-use refusal", err)
+	}
+	b, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("running queue pid file was removed: %v", err)
+	}
+	if strings.TrimSpace(string(b)) != "424242" {
+		t.Fatalf("pid file = %q, want 424242", strings.TrimSpace(string(b)))
+	}
+}
+
+func TestQueueStopDoesNotRecordContextCanceledAsLastError(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "decisions.jsonl")
+	hbPath := filepath.Join(dir, "heartbeat.json")
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Decisions = logFile
+	cfg.Heartbeat = hbPath
+
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	env := queueEnv{
+		out: &bytes.Buffer{},
+		list: func(string, string) ([]ghx.Issue, error) {
+			return []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}, nil
+		},
+		spawn: func(string, int) (string, error) { return dir, nil },
+		run: func(rctx context.Context, _ string, _ []string) error {
+			close(started)
+			<-rctx.Done()
+			return rctx.Err()
+		},
+	}
+	done := make(chan error, 1)
+	go func() { done <- runQueue(ctx, cfg, env) }()
+	<-started
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	hb, ok, err := readHeartbeatFile(hbPath)
+	if err != nil || !ok {
+		t.Fatalf("readHeartbeatFile: ok=%v err=%v", ok, err)
+	}
+	if hb.LastError != "" {
+		t.Fatalf("heartbeat last_error = %q, want empty", hb.LastError)
+	}
+	if _, err := os.Stat(logFile); err == nil {
+		rows, _ := readDecisionLines(t, logFile)
+		for _, row := range rows {
+			if row.Decision == decisionError {
+				t.Fatalf("unexpected error decision on stop: %+v", row)
+			}
+		}
 	}
 }

@@ -218,3 +218,21 @@ func TestShipRefusesWithoutAPreviousTag(t *testing.T) {
 		t.Errorf("an install ran with no way back:\n%s", f.log(t))
 	}
 }
+
+func TestShipTakesTheInstalledVersionAsTheWayBack(t *testing.T) {
+	f := newShipFixture(t, []string{"v0.19.2", "v0.19.3", "v0.19.4"}, "0.19.4")
+	if err := os.MkdirAll(filepath.Join(f.root, "current"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeExe(t, filepath.Join(f.root, "current", "facet"), "echo \"facet v0.19.2\"\n")
+	out, err := f.ship(t, "FACET_SWAP_CMD="+filepath.Join(f.bin, "swap"))
+	if err != nil {
+		t.Fatalf("ship failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(f.log(t), "swap v0.19.4 v0.19.2") {
+		t.Errorf("the swap did not name the installed version as previous:\n%s", f.log(t))
+	}
+	if !strings.Contains(out, "@v0.19.2") || strings.Contains(out, "@v0.19.3") {
+		t.Errorf("the way back is not the installed version:\n%s", out)
+	}
+}

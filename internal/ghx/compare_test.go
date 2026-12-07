@@ -200,3 +200,22 @@ func TestCompareFilesKeepsEveryEntryOfARepeatedName(t *testing.T) {
 		t.Fatalf("got %+v, err %v, want the second entry read from its blobs", got, err)
 	}
 }
+
+// A file with no patch is read where the head forked from base, not at the
+// tip of base: base may have moved on, and its lines are not the change.
+func TestCompareFilesReadsAFileWithNoPatchAtTheMergeBase(t *testing.T) {
+	routedGh(t, [][2]string{
+		{"ref=mb1", "keep\nold\nkeep2\n"},
+		{"ref=abc", "keep\nmoved\nkeep2\n"},
+		{"ref=def", "keep\nnew\nkeep2\n"},
+		{"compare/", `{"merge_base_commit":{"sha":"mb1"},"files":[{"filename":"big.ts","status":"modified","changes":9}]}`},
+	})
+	got, err := (CLI{}).CompareFiles("acme/widgets", "abc", "def")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "@@ -1,3 +1,3 @@\n keep\n-old\n+new\n keep2\n"
+	if len(got) != 1 || got[0].Patch != want {
+		t.Fatalf("files = %+v, want patch %q", got, want)
+	}
+}

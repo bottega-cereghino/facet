@@ -94,7 +94,7 @@ func bundleKey(cfg queueConfig, iss queuedIssue, rooms map[string]string) (strin
 	if err != nil {
 		return "", "", false
 	}
-	return a.Label, effort, true
+	return a.name(), effort, true
 }
 
 func joinsBundle(cfg queueConfig, primary, iss queuedIssue, who, effort string, rooms map[string]string) bool {
@@ -117,17 +117,14 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 	if marker != "" {
 		vars["marker"] = markerLine(marker)
 	}
-	prompt := expand(promptWithMarker(r.cfg.Prompt, marker), vars)
+	prompt := expand(promptWithMarker(r.cfg.Prompt+r.cfg.Manual.PromptNote(iss.Repo), marker), vars)
 	vars["prompt"] = prompt
 	vars["fallback_from"] = from
 	out := make([]string, len(a.Command))
 	for i, arg := range a.Command {
 		out[i] = expand(arg, vars)
 	}
-	who := a.Label
-	if who == "" {
-		who = "default"
-	}
+	who := a.name()
 	return out, who, from, commandSummary(a.Command, out), nil
 }
 

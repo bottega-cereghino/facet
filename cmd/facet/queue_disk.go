@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bottega-cereghino/facet/internal/config"
+	"github.com/bottega-cereghino/facet/internal/workspace"
 )
 
 // diskGB is one gigabyte as df -g counts it on macOS: 1024^3 bytes.
@@ -214,4 +215,37 @@ func (r *queueRunner) nextFix(jobs []*fixJob, disk diskView) *fixJob {
 		return job
 	}
 	return nil
+}
+
+// cleanQueueWorkspaceBuild drops rebuildable, git-ignored build output from a
+// queue workspace once its agent run ends, using fresh liveness checks so a
+// workspace still in use is left alone.
+func cleanQueueWorkspaceBuild(ws string) (workspace.BuildCleanResult, error) {
+	return workspace.CleanBuildOutput(ws, git, muxLive())
+}
+
+// cleanBuildOutput runs cleanBuild on ws after an agent or fix run ends and
+// logs what was freed, or why cleanup was skipped.
+func (r *queueRunner) cleanBuildOutput(ws, key string) {
+	if r.dry || r.env.cleanBuild == nil || ws == "" {
+		return
+	}
+	res, err := r.env.cleanBuild(ws)
+	if len(res.Removed) > 0 {
+		rels := make([]string, 0, len(res.Removed))
+		for _, d := range res.Removed {
+			rels = append(rels, d.Rel)
+		}
+		word := "folders"
+		if len(res.Removed) == 1 {
+			word = "folder"
+		}
+		r.logf("queue: %s: dropped %d build %s (%s): %s", key, len(res.Removed), word, humanBytes(res.Bytes), strings.Join(rels, ", "))
+	}
+	if len(res.Skipped) > 0 {
+		r.logf("queue: %s: kept build output (in use: %s)", key, res.Skipped[0])
+	}
+	if err != nil {
+		r.logf("queue: %s: clean build output: %v", key, err)
+	}
 }

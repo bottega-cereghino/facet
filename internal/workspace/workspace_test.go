@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,7 +69,7 @@ func TestSyncCreatesMissingClone(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(ws, "repo", "README")); err != nil {
@@ -85,7 +86,7 @@ func TestSyncNeverTouchesExistingClone(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -103,7 +104,7 @@ func TestSyncNeverTouchesExistingClone(t *testing.T) {
 	}
 
 	// A second sync must be a total no-op on the clone.
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,7 +133,7 @@ func TestSyncAddsExtraRemoteButNeverRewritesIt(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(ws, "repo")
@@ -146,7 +147,7 @@ func TestSyncAddsExtraRemoteButNeverRewritesIt(t *testing.T) {
 	if _, err := g.Run(clone, nil, "remote", "set-url", "upstream", "https://elsewhere.invalid/x.git"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, g, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, g, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = gitx.RemoteURL(g, clone, "upstream")
@@ -170,7 +171,7 @@ func TestSyncLinkAndPrune(t *testing.T) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := fslink.IsLink(filepath.Join(ws, "proj"))
@@ -193,7 +194,7 @@ func TestSyncLinkAndPrune(t *testing.T) {
 	if err := m2.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Prune: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Prune: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(stray); !os.IsNotExist(err) {
@@ -282,7 +283,7 @@ func TestSyncCloneDoesNotFollowASymlinkSwappedInBeforeTheClone(t *testing.T) {
 		}
 	}}
 
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Source: src}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Source: src}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,7 +333,7 @@ func TestSyncWorktreeDoesNotFollowASymlinkSwappedInBeforeAdd(t *testing.T) {
 		},
 	}
 
-	if err := Sync(roots, ws, g, quiet(), SyncOptions{Worktrees: true}); err != nil {
+	if _, err := Sync(roots, ws, g, quiet(), SyncOptions{Worktrees: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -400,5 +401,55 @@ func assertNoStagingDirs(t *testing.T, ws string) {
 		if strings.HasPrefix(e.Name(), ".facet-clone-") {
 			t.Errorf("leftover staging directory in workspace: %s", e.Name())
 		}
+	}
+}
+
+// Sync warns and carries on when a clone cannot be made (or is blocked on disk),
+// and reports every such clone in SyncResult.FailedClones -- including a clone
+// whose final checkout failed and whose .git directory was kept in place (#604).
+func TestSyncReportsFailedClones(t *testing.T) {
+	t.Parallel()
+	roots, ws, goodOrigin := setup(t)
+
+	// Origin whose HEAD names a branch that does not exist: git clone --no-checkout
+	// succeeds and writes .git, then git reset --hard HEAD fails.
+	badHeadOrigin := originRepo(t, filepath.Join(t.TempDir(), "badhead"))
+	if _, err := (gitx.Git{}).Run(badHeadOrigin, nil, "symbolic-ref", "HEAD", "refs/heads/no-such-branch"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-populate a symlink and a plain directory blocking two other clones.
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws, "blocked-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "blocked-dir"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &manifest.Manifest{
+		Name: "w",
+		Clones: map[string]string{
+			"good":          goodOrigin,
+			"checkout-fail": badHeadOrigin,
+			"unreachable":   filepath.Join(t.TempDir(), "does-not-exist"),
+			"blocked-link":  goodOrigin,
+			"blocked-dir":   goodOrigin,
+		},
+	}
+	if err := m.Write(ws); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	want := []string{"blocked-dir", "blocked-link", "checkout-fail", "unreachable"}
+	if !slices.Equal(res.FailedClones, want) {
+		t.Errorf("FailedClones = %v, want %v", res.FailedClones, want)
+	}
+	// The clone whose final checkout failed still keeps its .git on disk.
+	if _, err := os.Stat(filepath.Join(ws, "checkout-fail", ".git")); err != nil {
+		t.Errorf("expected checkout-fail/.git to be kept: %v", err)
 	}
 }

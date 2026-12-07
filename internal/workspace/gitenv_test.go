@@ -35,7 +35,7 @@ func requireHeld(t *testing.T, st *IssueState, why string) {
 func TestReapIgnoresAnInheritedGitDir(t *testing.T) {
 	// Serial, not t.Parallel: t.Setenv changes the environment of the whole process.
 	roots, ws, _, checkout := worktreeSetup(t)
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(ws, "repo")

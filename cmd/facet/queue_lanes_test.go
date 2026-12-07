@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -263,5 +265,122 @@ func TestQueueDryRunNamesTheFallbackAndWritesNoLedger(t *testing.T) {
 	}
 	if readFile(t, logPath) != "" {
 		t.Fatalf("dry-run wrote %q", readFile(t, logPath))
+	}
+}
+
+func modelLanes() queueConfig {
+	return queueConfig{Agents: []queueAgent{
+		{Label: "plan-first", Command: []string{"plan", "{prompt}"}},
+		{Lane: "gemini", Command: []string{"gemini", "{prompt}"}},
+		{Lane: "codex", Max: 1, Command: []string{"codex", "{prompt}"}},
+		{Lane: "claude", Command: []string{"claude", "{prompt}"}},
+	}}
+}
+
+func TestResolveAgentTakesTheFirstModelLaneWithRoom(t *testing.T) {
+	cfg := modelLanes()
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		rooms  map[string]string
+		want   string
+	}{
+		{"first lane when all are open", []string{"next"}, map[string]string{"gemini": "yes"}, "gemini"},
+		{"a closed lane is skipped", []string{"next"}, map[string]string{"gemini": "no"}, "codex"},
+		{"a lane the command does not name is open", []string{"next"}, nil, "gemini"},
+		{"unknown is open", []string{"next"}, map[string]string{"gemini": "unknown"}, "gemini"},
+		{"a model label no longer picks the lane", []string{"next", "lane:claude", "model:opus"}, map[string]string{"gemini": "no", "codex": "no"}, "claude"},
+		{"a label that names an agent still does", []string{"next", "plan-first"}, map[string]string{"gemini": "no"}, "plan-first"},
+	} {
+		a, from, err := cfg.resolveAgent(tc.labels, tc.rooms)
+		if err != nil || from != "" || a.name() != tc.want {
+			t.Errorf("%s: agent %q from %q err %v, want %s", tc.name, a.name(), from, err, tc.want)
+		}
+	}
+	_, _, err := cfg.resolveAgent([]string{"next"}, map[string]string{"gemini": "no", "codex": "no", "claude": "no"})
+	if !errors.Is(err, errNoLaneRoom) {
+		t.Fatalf("every lane closed: %v", err)
+	}
+}
+
+func TestRoomsWithCapacityClosesAFullLane(t *testing.T) {
+	cfg := modelLanes()
+	in := map[string]string{"gemini": "yes"}
+	got := cfg.roomsWithCapacity(in, map[string]int{"codex": 1, "gemini": 5})
+	if got["codex"] != "no" || got["gemini"] != "yes" {
+		t.Fatalf("rooms = %v", got)
+	}
+	if _, set := in["codex"]; set {
+		t.Fatal("the input map was changed")
+	}
+	if a, _, _ := cfg.resolveAgent([]string{"next"}, cfg.roomsWithCapacity(map[string]string{"gemini": "no"}, map[string]int{"codex": 1})); a.name() != "claude" {
+		t.Fatalf("gemini closed and codex full: %q", a.name())
+	}
+}
+
+func TestQueueConfigReadsModelLanes(t *testing.T) {
+	cfg, err := loadTempConfig(t, `{
+		"repos": ["acme/widgets"],
+		"agents": [
+			{"lane": "Gemini", "command": ["g", "{prompt}"]},
+			{"lane": "codex", "max": 2, "command": ["c", "{prompt}"]}
+		]
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Agents) != 2 || cfg.Agents[0].Lane != "gemini" || cfg.Agents[1].Max != 2 {
+		t.Fatalf("agents = %+v", cfg.Agents)
+	}
+	for body, want := range map[string]string{
+		`{"lane":"a","command":["x","{prompt}"]},{"command":["d","{prompt}"]}`:            "both set",
+		`{"lane":"a","command":["x","{prompt}"]},{"lane":"A","command":["y","{prompt}"]}`: "twice",
+		`{"lane":"a","label":"b","command":["x","{prompt}"]}`:                             "no label",
+		`{"lane":"a","max":-1,"command":["x","{prompt}"]}`:                                "max -1",
+		`{"lane":"a","command":["x"]}`:                                                    "{prompt}",
+	} {
+		_, err := loadTempConfig(t, `{"repos":["acme/widgets"],"agents":[`+body+`]}`)
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "fix:") {
+			t.Errorf("%s: error %v, want %q and a fix", body, err, want)
+		}
+	}
+}
+
+func TestQueueSpreadsRunsOverModelLanes(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	script := blockScript(t)
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Max = 4
+	cfg.PerRepo = 4
+	cfg.Lanes = &queueLanes{Command: []string{"lanes"}}
+	cfg.Agents = []queueAgent{
+		{Lane: "gemini", Max: 2, Command: []string{script, out, "{number}", "gemini"}},
+		{Lane: "codex", Max: 1, Command: []string{script, out, "{number}", "codex"}},
+		{Lane: "claude", Command: []string{script, out, "{number}", "claude"}},
+	}
+	s := startQueue(t, cfg, queueEnv{
+		lanes: func(context.Context, []string) ([]byte, error) {
+			return []byte(`{"lanes":[{"lane":"codex","room":"no"}]}`), nil
+		},
+		list: func(string, string) ([]ghx.Issue, error) {
+			var is []ghx.Issue
+			for n := 1; n <= 6; n++ {
+				is = append(is, labelled(n, fmt.Sprintf("2026-01-0%dT00:00:00Z", n), "t", "next", "lane:codex"))
+			}
+			return is, nil
+		},
+	})
+	waitFor(t, "four runs", func() bool { return len(readLines(t, out)) >= 4 })
+	time.Sleep(200 * time.Millisecond)
+	s.stop(t)
+	if strings.Contains(s.buf.String(), "agent codex") {
+		t.Fatalf("a closed lane started a run:\n%s", s.buf.String())
+	}
+	if got := strings.Count(s.buf.String(), "agent gemini"); got != 2 {
+		t.Fatalf("gemini runs = %d, want its max 2:\n%s", got, s.buf.String())
+	}
+	if got := strings.Count(s.buf.String(), "agent claude"); got != 2 {
+		t.Fatalf("claude runs = %d, want the rest 2:\n%s", got, s.buf.String())
 	}
 }

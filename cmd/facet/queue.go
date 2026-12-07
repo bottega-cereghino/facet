@@ -30,6 +30,9 @@ func newQueueCmd() *cobra.Command {
 			"across all repositories, and at most per_repo agents run in one repository.\n\n" +
 			"The commands, the caps, the gate and the hold file come from the JSON config\n" +
 			"(--config, or FACET_QUEUE). docs/queue.example.json is an example.\n\n" +
+			"An agents entry with a lane name and no label is a model lane: each start goes\n" +
+			"to the first lane, in config order, whose room (lanes.command) is not \"no\"\n" +
+			"and that has fewer than its max runs going. No issue is labelled by model.\n\n" +
 			"A label lane:NAME is a preference. When lanes.command says that lane's room\n" +
 			"is \"no\", the same tick starts the empty-label agent instead, and lanes.log\n" +
 			"gains a row with fallback_from. Any other answer, or a command that fails,\n" +
@@ -49,7 +52,10 @@ func newQueueCmd() *cobra.Command {
 			"arguments are expanded with the issue about to start. {workspace} is empty,\n" +
 			"because the gate runs before a workspace is spawned, and {prompt} is not\n" +
 			"substituted. A non-zero exit waits and tries later. When the hold file\n" +
-			"exists, it starts nothing and stops; an agent already running is left to finish.\n\n" +
+			"exists, it starts nothing. An agent already running is left to finish: until\n" +
+			"then the queue keeps writing its heartbeat and carries on if the file is\n" +
+			"removed. With no run going it stops. Every agent run and fix run has\n" +
+			"PAGER, GH_PAGER and GIT_PAGER set to cat.\n\n" +
 			"--dry-run prints the runs the next starts would take, up to max, and does\n" +
 			"not spawn a workspace or start an agent. It runs the gate, so a gate that\n" +
 			"would refuse a start is reported instead of a start. It also applies cap,\n" +

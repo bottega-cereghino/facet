@@ -25,7 +25,7 @@ func longLivedWorkspace(t *testing.T, root string) (ws string, clone string) {
 	if err := m.Write(ws); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+	if _, err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	return ws, filepath.Join(ws, "repo")
@@ -363,7 +363,7 @@ func TestReapHoldsARepositoryInAnIgnoredDirectory(t *testing.T) {
 		t.Run(map[bool]string{false: "own clone", true: "worktree clone"}[worktree], func(t *testing.T) {
 			roots, ws, _, checkout := worktreeSetup(t)
 			excludeIn(t, checkout, "vendor/")
-			if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: worktree}); err != nil {
+			if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: worktree}); err != nil {
 				t.Fatal(err)
 			}
 			clone := filepath.Join(ws, "repo")

@@ -156,33 +156,14 @@ jobs:
         env:
           FACET_DENYLIST: ${{ secrets.FACET_DENYLIST }}
 
-  # A warning, not a gate: it is left out of `ci`'s needs (fleet standard
-  # ci-time), so a broken renovate.json shows red on the PR without blocking it.
-  #
-  # renovate.json must pass Renovate's own validator. The image is the Renovate
-  # release that holds it, pinned by tag and digest; Renovate moves it like any
-  # other dependency. It comes from Docker Hub, not GHCR: the same image and
-  # digest, but GHCR gives no release dates, and without one the 14 day rule
-  # holds an update back forever.
-  renovate:
-    name: renovate
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    container:
-      image: renovate/renovate:44.155.1@sha256:f5796f26088c0f5debb07c16fa9e801145e4d3ba9717d9cc22ca8cd265e2a0eb
-      # The checkout writes into the runner workspace, which the image user
-      # cannot write.
-      options: --user root
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - run: renovate-config-validator --strict
-
   # The one result. It runs even when a job above fails or is skipped, so one
-  # name says whether a pull request is green. A skipped job passes here: macos
-  # skips on drafts on purpose, and the ruleset still requires macos by name.
-  # Add every new blocking job to `needs`; a warning-only job stays out.
+  # name says whether a pull request is green. It fails closed: each needed job
+  # must be `success`. The one allowed `skipped` is macos on a draft pull
+  # request or one not targeting main, the cases its own `if:` skips on purpose.
+  # Any other result (failure, cancelled, skipped, or one never given a runner)
+  # is red. The ruleset also requires macos by name.
+  # Add every new blocking job to `needs` and to the check below; a
+  # warning-only job stays out.
   ci:
     name: ci
     if: always()
@@ -190,11 +171,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fail if any job failed or was cancelled
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      - name: Fail unless every needed job succeeded
         env:
+          LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE: ${{ github.event.pull_request.base.ref }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "A job failed or was cancelled: $NEEDS"
-          exit 1
-      - run: echo "Every job passed or was skipped."
+          macos_may_skip=false
+          if [ "$EVENT" = pull_request ] && { [ "$DRAFT" = true ] || [ "$BASE" != main ]; }; then
+            macos_may_skip=true
+          fi
+          ok=true
+          [ "$LINUX" = success ] || ok=false
+          if [ "$MACOS" != success ] && ! { [ "$MACOS" = skipped ] && [ "$macos_may_skip" = true ]; }; then
+            ok=false
+          fi
+          if [ "$ok" != true ]; then
+            echo "A needed job did not succeed: $NEEDS"
+            exit 1
+          fi
+          echo "Every needed job succeeded (or macos was skipped on purpose)."

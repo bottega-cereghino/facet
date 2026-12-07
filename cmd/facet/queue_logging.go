@@ -59,6 +59,13 @@ func (l *reopenableQueueLog) Close() error {
 }
 
 func runQueueWithLog(ctx context.Context, cfg queueConfig, env queueEnv, logPath string) error {
+	if cfg.State != "" {
+		release, err := lockQueueState(cfg.State)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("find home directory for queue pid file: %w", err)
@@ -70,7 +77,7 @@ func runQueueWithLog(ctx context.Context, cfg queueConfig, env queueEnv, logPath
 	defer removeQueuePID(pidPath, os.Getpid())
 
 	if logPath == "" {
-		return runQueue(ctx, cfg, env)
+		return runQueueLocked(ctx, cfg, env)
 	}
 	log, err := openQueueLog(logPath)
 	if err != nil {
@@ -96,7 +103,7 @@ func runQueueWithLog(ctx context.Context, cfg queueConfig, env queueEnv, logPath
 			}
 		}
 	}()
-	err = runQueue(ctx, cfg, env)
+	err = runQueueLocked(ctx, cfg, env)
 	<-done
 	return err
 }

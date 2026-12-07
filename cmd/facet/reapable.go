@@ -215,6 +215,9 @@ func printHeld(out io.Writer, held []*workspace.IssueState) {
 			if paths := st.IgnoredPaths(); len(paths) > 0 {
 				line += "  ignored: " + firstOf(paths, 3)
 			}
+			if why := st.LockReasons(); len(why) > 0 {
+				line += "  locked, " + strings.Join(why, "; ")
+			}
 			_, _ = fmt.Fprintln(out, line)
 		}
 	}

@@ -202,6 +202,9 @@ func (r *queueRunner) stallReason(repo string, pr ghx.OpenPR, reported bool) str
 	if r.cfg.Fix != nil && !r.cfg.Fix.Land {
 		return "fix.land is off, so the queue does not merge it"
 	}
+	if r.heldForManual(repo, pr) {
+		return "it waits for " + r.cfg.Manual.Rule(repo).Who + " to merge it (manualMerge)"
+	}
 	return "green, but not merged (merge state " + pr.MergeStateStatus + ")"
 }
 
