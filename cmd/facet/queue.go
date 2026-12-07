@@ -33,10 +33,6 @@ func newQueueCmd() *cobra.Command {
 			"An agents entry with a lane name and no label is a model lane: each start goes\n" +
 			"to the first lane, in config order, whose room (lanes.command) is not \"no\"\n" +
 			"and that has fewer than its max runs going. No issue is labelled by model.\n\n" +
-			"A label lane:NAME is a preference. When lanes.command says that lane's room\n" +
-			"is \"no\", the same tick starts the empty-label agent instead, and lanes.log\n" +
-			"gains a row with fallback_from. Any other answer, or a command that fails,\n" +
-			"keeps the labelled agent. A model: label is not a preference.\n\n" +
 			"When priorities names a file, each line is a repository name, highest first,\n" +
 			"and a # starts a comment. The queue takes every project's p1 issues first,\n" +
 			"in that order, then the rest project by project: all of the highest project\n" +
