@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 // queueState is the state file: the issues this queue started, and the fix
@@ -23,8 +25,11 @@ type queueState struct {
 	Started map[string]startedIssue `json:"started"`
 	Fixes   map[string]*fixRecord   `json:"fixes"`
 	Merges  map[string]*mergeHold   `json:"merges,omitempty"`
-	Done    map[string]time.Time    `json:"done,omitempty"`
-	Active  map[string]int          `json:"active,omitempty"`
+	// Manual is what the queue has said on each pull request it leaves to a
+	// person (manualMerge), keyed by repo#pr.
+	Manual map[string]*mergehold.Record `json:"manual,omitempty"`
+	Done   map[string]time.Time         `json:"done,omitempty"`
+	Active map[string]int               `json:"active,omitempty"`
 	// ActiveAt is when each Active entry was recorded. A process group ID
 	// can be reused after a reboot, so an entry past activeKeep is ignored.
 	ActiveAt map[string]time.Time `json:"active_at,omitempty"`
@@ -36,6 +41,9 @@ type queueState struct {
 	// no pull request and kept the queue label. It lives here so a restart
 	// does not reset it.
 	NoPR map[string]*noPRRecord `json:"no_pr,omitempty"`
+	// Failed records issues the queue blocked after repeated agent or spawn
+	// failures, cleared when the issue is started again.
+	Failed map[string]bool `json:"failed,omitempty"`
 }
 
 // noPRRecord is one issue's count of exits without a pull request. Blocked
@@ -54,6 +62,7 @@ type noPRRecord struct {
 // again. Next is when another try is allowed. Stopped means five refusals
 // of this head, and the queue is not trying that merge again.
 type mergeHold struct {
+	Issue   string    `json:"issue,omitempty"`
 	Head    string    `json:"head"`
 	Checks  string    `json:"checks"`
 	Count   int       `json:"count"`
@@ -100,10 +109,12 @@ func newQueueState() *queueState {
 		Started:  map[string]startedIssue{},
 		Fixes:    map[string]*fixRecord{},
 		Merges:   map[string]*mergeHold{},
+		Manual:   map[string]*mergehold.Record{},
 		Done:     map[string]time.Time{},
 		Active:   map[string]int{},
 		ActiveAt: map[string]time.Time{},
 		NoPR:     map[string]*noPRRecord{},
+		Failed:   map[string]bool{},
 	}
 }
 
@@ -131,6 +142,9 @@ func loadQueueState(path string) (*queueState, error) {
 	if st.Merges == nil {
 		st.Merges = map[string]*mergeHold{}
 	}
+	if st.Manual == nil {
+		st.Manual = map[string]*mergehold.Record{}
+	}
 	if st.Done == nil {
 		st.Done = map[string]time.Time{}
 	}
@@ -142,6 +156,9 @@ func loadQueueState(path string) (*queueState, error) {
 	}
 	if st.Active == nil {
 		st.Active = map[string]int{}
+	}
+	if st.Failed == nil {
+		st.Failed = map[string]bool{}
 	}
 	return st, nil
 }

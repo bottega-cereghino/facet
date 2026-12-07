@@ -14,7 +14,7 @@ import (
 func TestSyncWithoutWorktreesClonesEvenWhereACheckoutExists(t *testing.T) {
 	t.Parallel()
 	roots, ws, origin, _ := worktreeSetup(t)
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{NoHardlinks: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{NoHardlinks: true}); err != nil {
 		t.Fatal(err)
 	}
 	clone := filepath.Join(ws, "repo")

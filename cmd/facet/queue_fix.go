@@ -118,8 +118,8 @@ func (r *queueRunner) startedQueued() []queuedIssue {
 
 // scanQueuePRs looks at every queue pull request once, in the order new
 // issues are taken, and returns those that need a fix run. On the way it
-// lands a green one (fix.land), clears the record of a green one, forgets
-// one that is merged or closed, and blocks an issue that used up its tries.
+// lands a green one (fix.land), forgets one that is merged or closed, and
+// blocks an issue that used up its tries.
 // A repository is listed only when one of its started issues can act.
 func (r *queueRunner) scanQueuePRs(ctx context.Context) []*fixJob {
 	if r.cfg.Fix == nil || r.state == nil || r.env.prs == nil {
@@ -161,6 +161,7 @@ func (r *queueRunner) scanQueuePRs(ctx context.Context) []*fixJob {
 			r.forgetStarted(iss)
 			continue
 		}
+		r.stopAutoMerge(iss, pr, got.at)
 		r.watchStall(ctx, iss, pr, r.stallReason(iss.Repo, pr, r.alreadyReported(iss, pr)))
 		if job := r.judgeQueuePR(ctx, iss, pr, got, mergedRepo); job != nil {
 			jobs = append(jobs, job)
@@ -355,6 +356,7 @@ func (r *queueRunner) forgetStarted(iss queuedIssue) {
 		// clears it when a pull request opens or the issue closes.
 		delete(r.state.NoPR, k)
 		delete(r.state.Merges, landKey(iss.Repo, s.PR))
+		delete(r.state.Manual, landKey(iss.Repo, s.PR))
 	}
 	if !recent {
 		// The pull request is gone. The cap still counts the run.
@@ -469,7 +471,7 @@ func (r *queueRunner) fixVars(job *fixJob, ws string) map[string]string {
 	vars["base"] = baseName(job.pr)
 	vars["reason"] = job.reason
 	vars["try"] = strconv.Itoa(job.try)
-	vars["prompt"] = expand(r.cfg.Fix.Prompt, vars)
+	vars["prompt"] = expand(r.cfg.Fix.Prompt, vars) + r.cfg.Manual.PromptNote(job.iss.Repo)
 	return vars
 }
 
@@ -512,8 +514,8 @@ func (r *queueRunner) tryFix(ctx context.Context, job *fixJob) (bool, error) {
 		}
 		return false, nil
 	}
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
-		return true, err
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		return next == queueStops, err
 	}
 	r.startFix(ctx, job)
 	return false, nil
@@ -585,9 +587,10 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 	argv := expandArgv(r.cfg.Fix.Command, vars)
 	r.logf("queue: fix %s PR #%d: %s, try %d of %d, in %s", k, job.pr.Number, job.reason, job.try, r.cfg.Fix.Tries, ws)
 	why := fmt.Sprintf("PR #%d (%s, try %d): %s", job.pr.Number, job.reason, job.try, commandSummary(r.cfg.Fix.Command, argv))
-	r.recordDecision(job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", "fix_start", why)
+	startedAt := r.env.now()
 	defer r.clearActive([]queuedIssue{job.iss})
 	defer r.forgetRunListings([]queuedIssue{job.iss})
+	defer r.cleanBuildOutput(ws, k)
 	err = r.runAgent(ctx, ws, argv, func(pid int) {
 		r.recordActive([]queuedIssue{job.iss}, pid)
 	})
@@ -599,6 +602,7 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 		r.logf("queue: fix %s PR #%d stopped with the queue; not counted as a try", k, job.pr.Number)
 		return false
 	case err == nil:
+		r.recordDecisionAt(startedAt, job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", "fix_start", why)
 		r.logf("queue: fix %s PR #%d exited", k, job.pr.Number)
 		r.recordDecision(job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", decisionExitOK, "exit 0")
 	case agentNotRun(err):
@@ -606,6 +610,7 @@ func (r *queueRunner) runFix(ctx context.Context, job *fixJob) bool {
 		r.recordDecision(job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", "skip", fmt.Sprintf("fix not run (exit %d)", agentNotRunExit))
 		return false
 	case errors.As(err, &exitErr):
+		r.recordDecisionAt(startedAt, job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", "fix_start", why)
 		r.logf("queue: fix %s PR #%d exited: %v", k, job.pr.Number, err)
 		r.recordDecision(job.iss.Repo, strconv.Itoa(job.iss.Issue.Number), "fix", decisionExitFail, firstErrorLine(err.Error()))
 	default:
@@ -635,6 +640,7 @@ func (r *queueRunner) recordStarted(run []queuedIssue, marker string) {
 		if n := r.state.NoPR[iss.key()]; n != nil && n.Blocked {
 			delete(r.state.NoPR, iss.key())
 		}
+		delete(r.state.Failed, iss.key())
 		if r.cfg.Cap != nil {
 			r.state.noteStart(rec)
 		}
@@ -702,7 +708,15 @@ func (r *queueRunner) blockFailed(ctx context.Context, iss queuedIssue, tries in
 	r.logf("queue: %s#%d agent failed %d times (%s); labelled %s", iss.Repo, iss.Issue.Number, tries, reason, fix.BlockLabel)
 	r.mu.Lock()
 	r.failTries[iss.key()] = 0
+	if r.state != nil {
+		if r.state.Failed == nil {
+			r.state.Failed = map[string]bool{}
+		}
+		r.state.Failed[iss.key()] = true
+	}
 	r.mu.Unlock()
+	r.saveState()
+	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), "queue", decisionBlocked, reason)
 	if len(fix.Notify) == 0 {
 		return
 	}

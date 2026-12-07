@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,7 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bottega-cereghino/facet/internal/claudex"
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/mergehold"
+	"github.com/bottega-cereghino/facet/internal/workspace"
 )
 
 // queueEnv is the seams the loop needs. list and spawn are the only fakes a
@@ -39,9 +43,19 @@ type queueEnv struct {
 	// reap removes the issue workspace after a queue pull request merges.
 	// mergedHead is the head commit the pull request had when it merged.
 	// Nil leaves reaping to the operator.
-	reap       func(repo string, number int, mergedHead string) error
+	reap func(repo string, number int, mergedHead string) error
+	// cleanBuild drops rebuildable, git-ignored build output from a workspace
+	// when its agent or fix run ends. Nil skips post-run cleanup.
+	cleanBuild func(ws string) (workspace.BuildCleanResult, error)
 	behindBase func(repo, base, head string) (bool, error)
 	prFiles    func(repo string, number int) ([]string, error)
+	// changedFiles is every path a pull request changes at head against
+	// base, previous names included, or an error: ghx.ErrFilesIncomplete
+	// when the whole list cannot be had. manualMerge reads it, and merges
+	// nothing when it is nil.
+	changedFiles func(repo string, number int, base, head string) ([]string, error)
+	// disableAutoMerge turns GitHub's auto-merge off on a pull request.
+	disableAutoMerge func(repo string, number int) error
 	// compareFiles is the net diff from base to head, one entry per file.
 	// The suppression check reads it. Nil when the caller has no compare,
 	// which the check reports rather than treating as a clean diff.
@@ -51,6 +65,10 @@ type queueEnv struct {
 	// fallback: a non-success conclusion other than neutral or skipped
 	// is not green.
 	requiredChecks func(repo, branch string) (names []string, known bool, err error)
+	// baseRuns lists the recent workflow runs on a base branch. The queue
+	// lands nothing in a repository while the branch is red. Nil skips
+	// that check.
+	baseRuns func(repo, branch string) ([]ghx.BranchRun, error)
 	// viewer is the login of the account the queue runs as. A pull request
 	// is the queue's only when that account opened it. Nil means the
 	// account cannot be read, and no pull request is the queue's.
@@ -66,6 +84,9 @@ type queueEnv struct {
 	// diskFree reports free bytes on the volume that holds path. Nil uses
 	// diskFreeBytes. A test sets it so the floor does not depend on the machine.
 	diskFree func(path string) (int64, error)
+	// waitingCI counts the CI jobs of a repository that wait for a runner.
+	// Nil skips the check; realQueueEnv sets it.
+	waitingCI func(repo string) (int, error)
 	// freeMemory reports free memory in bytes. Nil uses freeMemoryBytes. A
 	// test sets it so the limit does not depend on the machine.
 	freeMemory func() (int64, error)
@@ -91,21 +112,26 @@ func realQueueEnv() queueEnv {
 			_, err := ghx.CLI{}.PostComment(repo, number, body)
 			return err
 		},
-		updateBranch:   ghx.CLI{}.UpdatePRBranch,
-		mergeMethod:    ghx.CLI{}.MergeMethod,
-		mergePR:        ghx.CLI{}.MergePR,
-		reap:           reapQueueWorkspace,
-		behindBase:     ghx.CLI{}.HeadBehindBase,
-		prFiles:        ghx.CLI{}.PRFiles,
-		compareFiles:   ghx.CLI{}.CompareFiles,
-		requiredChecks: ghx.CLI{}.RequiredChecks,
-		viewer:         ghx.CLI{}.Viewer,
-		issue:          func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
-		spawn:          prepareWorkspace,
+		updateBranch:     ghx.CLI{}.UpdatePRBranch,
+		mergeMethod:      ghx.CLI{}.MergeMethod,
+		mergePR:          ghx.CLI{}.MergePR,
+		reap:             reapQueueWorkspace,
+		cleanBuild:       cleanQueueWorkspaceBuild,
+		behindBase:       ghx.CLI{}.HeadBehindBase,
+		prFiles:          ghx.CLI{}.PRFiles,
+		changedFiles:     ghx.CLI{}.PRChangedFiles,
+		disableAutoMerge: ghx.CLI{}.DisableAutoMerge,
+		compareFiles:     ghx.CLI{}.CompareFiles,
+		requiredChecks:   ghx.CLI{}.RequiredChecks,
+		baseRuns:         ghx.CLI{}.BranchRuns,
+		viewer:           ghx.CLI{}.Viewer,
+		issue:            func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
+		spawn:            prepareWorkspace,
 		route: func(repo string) error {
 			_, _, err := spawnRoute(repo)
 			return err
 		},
+		waitingCI: ghx.CLI{}.WaitingJobs,
 		pgidAlive: processGroupAlive,
 	}
 }
@@ -149,9 +175,13 @@ func runArgv(ctx context.Context, dir string, argv []string) error {
 }
 
 // queueRunEnv is set in the environment of every agent run and fix run the
-// queue starts, so a tool the agent starts can tell it runs inside one: a
-// watcher that would outlive the run ends with it instead.
-const queueRunEnv = "FACET_QUEUE_RUN=1"
+// queue starts. FACET_QUEUE_RUN lets a tool the agent starts tell it runs
+// inside one: a watcher that would outlive the run ends with it instead. The
+// pagers are cat because an agent may run its commands in a pseudo-terminal,
+// where git or gh would open a pager that waits for a key nobody presses.
+func queueRunEnv() []string {
+	return []string{"FACET_QUEUE_RUN=1", "PAGER=cat", "GH_PAGER=cat", "GIT_PAGER=cat"}
+}
 
 // runArgvTracked is runArgv with env added to the queue's own environment,
 // a later entry winning over an inherited one of the same name, and
@@ -206,7 +236,7 @@ func (r *queueRunner) runAgent(ctx context.Context, dir string, argv []string, o
 	if r.env.run != nil {
 		return r.env.run(ctx, dir, argv)
 	}
-	return runArgvTracked(ctx, dir, argv, []string{queueRunEnv}, onStart)
+	return runArgvTracked(ctx, dir, argv, queueRunEnv(), onStart)
 }
 
 // gateSkipExit is the gate's exit status for "not this run": a refusal about
@@ -285,6 +315,14 @@ type queueRunner struct {
 	// could not be read.
 	updateHolds map[string]*retryHold
 	forbidHolds map[string]*retryHold
+	// manualSeen is the last manualMerge answer per repo#number.
+	// manualReadHolds, manualSayHolds and autoMergeHolds back off a failed
+	// read of the changed files, a failed comment and a failed turning off
+	// of auto-merge.
+	manualSeen      map[string]mergehold.Verdict
+	manualReadHolds map[string]*retryHold
+	manualSayHolds  map[string]*retryHold
+	autoMergeHolds  map[string]*retryHold
 	// viewer is the account the queue runs as, once read. issueRound is
 	// this round's reading of a started issue: why its pull request is
 	// left alone, or "" when it may be touched.
@@ -304,6 +342,8 @@ type queueRunner struct {
 	// A ruleset does not change between ticks, and reading it every tick
 	// would spend the shared GitHub limit.
 	rules map[string]checkRules
+	// baseHolds caches the red reason of a base branch for baseRunTTL.
+	baseHolds map[string]cachedBaseHold
 	// dry is set by --dry-run: no label is added and no state is written.
 	dry bool
 	// capSeen and capPass are this round's passes results, one per
@@ -321,9 +361,11 @@ type queueRunner struct {
 	diskSeen bool
 	// limit is the number of runs the last tick allowed (slots); limitSet
 	// says a tick chose one.
-	limit      int
-	limitSet   bool
-	diskHeld   bool
+	limit    int
+	limitSet bool
+	diskHeld bool
+	// ciWaitLine is the CI backlog line last logged; empty when clear.
+	ciWaitLine string
 	decisionMu sync.Mutex
 	// lastSkip is the reason of the last skip row written for each issue
 	// (repo#number), so a skip is logged once per change of reason. Any other
@@ -333,6 +375,12 @@ type queueRunner struct {
 	// rooms is this tick's lanes answer. Nil means a lane label keeps its
 	// agent. The map is not mutated after refreshRooms returns.
 	rooms map[string]string
+	// pickRooms is rooms plus a "no" for each model lane at its max, as of
+	// the last pick. The run that pick starts resolves its lane from it, so
+	// the choice made at the pick is the one the run keeps. noLane is set
+	// when the last pick found every model lane closed or full.
+	pickRooms map[string]string
+	noLane    bool
 	// fallbackMu keeps two runs from appending the lanes log at once.
 	fallbackMu sync.Mutex
 	// active, lastError and heartbeatMu back the heartbeat file.
@@ -354,33 +402,38 @@ type queueRunner struct {
 func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, error) {
 	env.fill()
 	r := &queueRunner{
-		cfg:           cfg,
-		env:           env,
-		inflight:      map[string]bool{},
-		repoRunning:   map[string]int{},
-		done:          map[string]bool{},
-		failTries:     map[string]int{},
-		retryAt:       map[string]time.Time{},
-		repoWait:      map[string]time.Time{},
-		wake:          make(chan struct{}, 1),
-		round:         map[string]prListing{},
-		fixing:        map[string]bool{},
-		fixRetry:      map[string]time.Time{},
-		labelRetry:    map[string]time.Time{},
-		prCache:       map[string]prListing{},
-		landed:        map[string]time.Time{},
-		updateHolds:   map[string]*retryHold{},
-		forbidHolds:   map[string]*retryHold{},
-		issueRound:    map[string]string{},
-		ignored:       map[string]ignoredPR{},
-		waited:        map[string]string{},
-		noted:         map[string]string{},
-		stalls:        map[string]*stallWatch{},
-		mergeMethods:  map[string]cachedMergeMethod{},
-		rules:         map[string]checkRules{},
-		active:        map[string]heartbeatRun{},
-		listFailSince: map[string]time.Time{},
-		dry:           dry,
+		cfg:             cfg,
+		env:             env,
+		inflight:        map[string]bool{},
+		repoRunning:     map[string]int{},
+		done:            map[string]bool{},
+		failTries:       map[string]int{},
+		retryAt:         map[string]time.Time{},
+		repoWait:        map[string]time.Time{},
+		wake:            make(chan struct{}, 1),
+		round:           map[string]prListing{},
+		fixing:          map[string]bool{},
+		fixRetry:        map[string]time.Time{},
+		labelRetry:      map[string]time.Time{},
+		prCache:         map[string]prListing{},
+		landed:          map[string]time.Time{},
+		updateHolds:     map[string]*retryHold{},
+		forbidHolds:     map[string]*retryHold{},
+		manualSeen:      map[string]mergehold.Verdict{},
+		manualReadHolds: map[string]*retryHold{},
+		manualSayHolds:  map[string]*retryHold{},
+		autoMergeHolds:  map[string]*retryHold{},
+		issueRound:      map[string]string{},
+		ignored:         map[string]ignoredPR{},
+		waited:          map[string]string{},
+		noted:           map[string]string{},
+		stalls:          map[string]*stallWatch{},
+		mergeMethods:    map[string]cachedMergeMethod{},
+		rules:           map[string]checkRules{},
+		baseHolds:       map[string]cachedBaseHold{},
+		active:          map[string]heartbeatRun{},
+		listFailSince:   map[string]time.Time{},
+		dry:             dry,
 	}
 	if !dry && cfg.Decisions != "" {
 		r.lastHeld = lastHoldPath(cfg.Decisions)
@@ -411,6 +464,10 @@ func runQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 		}
 		defer release()
 	}
+	return runQueueLocked(ctx, cfg, env)
+}
+
+func runQueueLocked(ctx context.Context, cfg queueConfig, env queueEnv) error {
 	r, err := newQueueRunner(cfg, env, false)
 	if err != nil {
 		return err
@@ -436,7 +493,11 @@ func (r *queueRunner) loop(ctx context.Context) error {
 
 // tick starts at most one agent, or waits. stop means the queue should exit.
 func (r *queueRunner) tick(ctx context.Context) (bool, error) {
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		if next == queueWaits {
+			r.pause(ctx)
+			return false, nil
+		}
 		return true, err
 	}
 	r.writeHeartbeat()
@@ -462,6 +523,11 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		return r.tryFix(ctx, job)
 	}
 	if disk.block {
+		r.writeHeartbeat()
+		r.pause(ctx)
+		return false, nil
+	}
+	if ci := r.noteCIWait(); ci.block {
 		r.writeHeartbeat()
 		r.pause(ctx)
 		return false, nil
@@ -492,7 +558,11 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 	r.setLastError(r.staleListError())
 	if len(run) == 0 {
 		r.writeHeartbeat()
-		r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+		if r.noLane {
+			r.logf("queue: no model lane has room; waiting %s", r.cfg.Wait)
+		} else {
+			r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+		}
 		r.pause(ctx)
 		return false, nil
 	}
@@ -530,31 +600,64 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		r.pause(ctx)
 		return false, nil
 	}
-	if stop, err := r.finishIfStopped(ctx); stop || err != nil {
-		return true, err
+	if next, err := r.nextStep(ctx); next != queueGoesOn {
+		// A hold that appeared during the gate is waited out by the next tick.
+		return next == queueStops, err
 	}
-	r.start(ctx, run, r.rooms)
+	r.start(ctx, run, r.pickRooms)
 	return false, nil
 }
 
-func (r *queueRunner) finishIfStopped(ctx context.Context) (bool, error) {
+// queueStep is what a tick may do after looking at the context and the hold
+// files.
+type queueStep int
+
+const (
+	// queueGoesOn: nothing stops the queue.
+	queueGoesOn queueStep = iota
+	// queueWaits: start nothing, stay in the loop and look again.
+	queueWaits
+	// queueStops: leave the loop.
+	queueStops
+)
+
+// nextStep reports what the queue may do now. A hold, or a hold file it
+// cannot look at, stops the queue only once no run is going: leaving the
+// loop waits for every run, and while it waits there is no heartbeat and a
+// removed hold is not seen.
+func (r *queueRunner) nextStep(ctx context.Context) (queueStep, error) {
 	if ctx.Err() != nil {
 		r.logf("queue: stopping")
-		return true, nil
+		return queueStops, nil
 	}
 	held, err := holdFile(r.cfg.Hold)
 	if err != nil {
 		r.setLastError(err.Error())
 		r.writeHeartbeat()
-		return true, err
+		if r.runsGoing() > 0 {
+			r.logf("queue: %v; starting nothing while runs are going", err)
+			return queueWaits, nil
+		}
+		return queueStops, err
 	}
 	r.recordHold(held)
-	if held != "" {
-		r.writeHeartbeat()
-		r.logf("queue: hold file %s exists; starting nothing", held)
-		return true, nil
+	if held == "" {
+		return queueGoesOn, nil
 	}
-	return false, nil
+	r.writeHeartbeat()
+	if n := r.runsGoing(); n > 0 {
+		r.logf("queue: hold file %s exists; starting nothing while %d run(s) finish", held, n)
+		return queueWaits, nil
+	}
+	r.logf("queue: hold file %s exists; starting nothing", held)
+	return queueStops, nil
+}
+
+// runsGoing is how many agent runs and fix runs have not ended.
+func (r *queueRunner) runsGoing() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
 }
 
 // holdFile returns the first of paths that exists, or "" when none does.
@@ -608,7 +711,16 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 		}
 		r.mu.Lock()
 		now := r.env.now()
-		rooms := r.rooms
+		rooms := r.cfg.roomsWithCapacity(r.rooms, r.runningByAgent())
+		r.pickRooms = rooms
+		r.noLane = false
+		if r.cfg.hasLanes() {
+			if _, ok := r.cfg.openLane(rooms); !ok {
+				r.noLane = true
+				r.mu.Unlock()
+				return nil, nil
+			}
+		}
 		run := bundleFor(r.cfg, ranked, func(iss queuedIssue) bool {
 			return skip[iss.key()] || r.blocked(iss, now)
 		}, rooms)
@@ -626,11 +738,13 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 		for _, iss := range hit {
 			skip[iss.key()] = true
 			pr, _ := r.openPRFor(iss)
-			r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
 			why := "open pull request from " + pr.HeadRefName
 			if pr.Number != 0 {
 				why = fmt.Sprintf("open pull request #%d from %s", pr.Number, pr.HeadRefName)
 			}
+			r.noteOnce(iss.key()+" openpr", why, func() {
+				r.logf("queue: %s#%d has an open pull request from %s; not starting it again", iss.Repo, iss.Issue.Number, pr.HeadRefName)
+			})
 			r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), r.laneFor(iss), "skip", why)
 		}
 	}
@@ -961,8 +1075,8 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
 	agent := "default"
-	if a, _, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil && a.Label != "" {
-		agent = a.Label
+	if a, _, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
+		agent = a.name()
 	}
 	key := run[0].key()
 	r.mu.Lock()
@@ -1016,11 +1130,11 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	ws, err := r.env.spawn(iss.Repo, iss.Issue.Number)
 	if err != nil {
-		r.setLastError(err.Error())
-		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if ctx.Err() != nil {
 			return
 		}
+		r.setLastError(err.Error())
+		r.logf("queue: spawn %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		if spawnErrorMayPass(err) {
 			r.deferAll(run, r.deferRetry)
 			return
@@ -1050,13 +1164,33 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.noteFallback(iss, from)
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
-	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
+	startedAt := r.env.now()
 	defer r.clearActive(run)
 	defer r.forgetRunListings(run)
-	err = r.runAgent(ctx, ws, argv, func(pid int) {
+	defer r.cleanBuildOutput(ws, iss.key())
+	runCtx, stopRun := context.WithCancel(ctx)
+	capped := make(chan int, 1)
+	tdir := ""
+	if c := r.cfg.SessionCap; c != nil {
+		tdir = claudex.TranscriptDir(c.Projects, ws)
+		go func() { capped <- watchSessionCap(runCtx, c, tdir, r.env.now(), stopRun) }()
+	} else {
+		capped <- 0
+	}
+	err = r.runAgent(runCtx, ws, argv, func(pid int) {
 		r.recordActive(run, pid)
 	})
+	stopRun()
+	if tokens := <-capped; tokens > 0 && ctx.Err() == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
+		r.logf("queue: %s#%d agent ended at %d tokens, past the session cap", iss.Repo, iss.Issue.Number, tokens)
+		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionSessionCap, fmt.Sprintf("%d tokens", tokens))
+		r.handOver(ctx, iss, ws, tokens, tdir)
+		r.deferAll(run, r.deferRetry)
+		return
+	}
 	if err == nil {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited, bundle %d", iss.Repo, iss.Issue.Number, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitOK, "exit 0")
 		r.mu.Lock()
@@ -1066,6 +1200,10 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		r.mu.Unlock()
 		r.markRunDone(run)
 		r.noteNoPR(ctx, run[0])
+		return
+	}
+	if ctx.Err() != nil {
+		r.logf("queue: %s#%d stopped with the queue", iss.Repo, iss.Issue.Number)
 		return
 	}
 	// An ExitError means the process ran and failed. That is a failed try: the
@@ -1080,6 +1218,7 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		return
 	}
 	if errors.As(err, &exitErr) {
+		r.recordDecisionAt(startedAt, iss.Repo, strconv.Itoa(iss.Issue.Number), who, "start", cmdSummary)
 		r.logf("queue: %s#%d agent exited: %v, bundle %d", iss.Repo, iss.Issue.Number, err, len(run))
 		r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), who, decisionExitFail, firstErrorLine(err.Error()))
 		r.failRun(ctx, run, "the agent failed: "+firstErrorLine(err.Error()))
@@ -1087,9 +1226,6 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 	}
 	r.setLastError(err.Error())
 	r.logf("queue: %s#%d did not start: %v", iss.Repo, iss.Issue.Number, err)
-	if ctx.Err() != nil {
-		return
-	}
 	r.deferAll(run, r.deferRetry)
 }
 
@@ -1286,4 +1422,174 @@ func (r *queueRunner) prFiles(repo string, number int, got prListing) ([]string,
 		r.mu.Unlock()
 	}
 	return files, nil
+}
+
+// watchSessionCap reads the run's transcript every Interval. When the context
+// passes Limit it calls stop once and returns the size it saw. It returns 0
+// when ctx ends first.
+func watchSessionCap(ctx context.Context, c *queueSessionCap, tdir string, since time.Time, stop func()) int {
+	t := time.NewTicker(c.Interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-t.C:
+			n, err := claudex.ContextOf(tdir, since)
+			if err == nil && n >= c.Limit {
+				stop()
+				return n
+			}
+		}
+	}
+}
+
+// gitLines runs git in dir and returns its output lines, at most max.
+func gitLines(dir string, limit int, args ...string) []string {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return nil
+	}
+	if len(lines) > limit {
+		lines = append(lines[:limit], fmt.Sprintf("... and %d more", len(lines)-limit))
+	}
+	return lines
+}
+
+// handoverBody is the issue comment the queue writes for a run it ended: what
+// the run left in each clone of the workspace, read from git, and its last
+// words from the transcript.
+func handoverBody(ws string, tokens, limit int, last string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "The queue ended this agent run: its context reached %d tokens, past the cap of %d. "+
+		"The run did not write a handover, so this one comes from the workspace. The next run starts fresh in the same workspace.\n\n", tokens, limit)
+	entries, _ := os.ReadDir(ws)
+	for _, e := range entries {
+		dir := filepath.Join(ws, e.Name())
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+			continue
+		}
+		branch := gitLines(dir, 1, "rev-parse", "--abbrev-ref", "HEAD")
+		fmt.Fprintf(&b, "**%s**", e.Name())
+		if len(branch) > 0 {
+			fmt.Fprintf(&b, " on `%s`", branch[0])
+		}
+		b.WriteString("\n")
+		writeList(&b, "Commits not on origin/main", gitLines(dir, 20, "log", "--oneline", "origin/main..HEAD"))
+		writeList(&b, "Commits not pushed", gitLines(dir, 20, "log", "--oneline", "@{upstream}..HEAD"))
+		writeList(&b, "Uncommitted changes (unfinished)", gitLines(dir, 30, "status", "--short"))
+		b.WriteString("\n")
+	}
+	if last = strings.TrimSpace(last); last != "" {
+		if len(last) > 1500 {
+			last = last[:1500] + "..."
+		}
+		fmt.Fprintf(&b, "The run's last message:\n\n> %s\n", strings.ReplaceAll(last, "\n", "\n> "))
+	}
+	return b.String()
+}
+
+func writeList(b *strings.Builder, title string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "%s:\n", title)
+	for _, l := range lines {
+		fmt.Fprintf(b, "- `%s`\n", l)
+	}
+}
+
+// handOver comments the handover on the run's first issue and tells the
+// shadow. A failure of either is logged; the run is over either way.
+func (r *queueRunner) handOver(ctx context.Context, iss queuedIssue, ws string, tokens int, tdir string) {
+	c := r.cfg.SessionCap
+	_, last, _ := claudex.LatestUsage(tdir)
+	if r.env.comment != nil {
+		if err := r.env.comment(iss.Repo, iss.Issue.Number, handoverBody(ws, tokens, c.Limit, last)); err != nil {
+			r.logf("queue: %s#%d: comment the handover: %v", iss.Repo, iss.Issue.Number, err)
+		}
+	}
+	if len(c.Notify) == 0 {
+		return
+	}
+	reason := fmt.Sprintf("run ended at %d tokens (cap %d); handover is on the issue", tokens, c.Limit)
+	vars := map[string]string{"repo": iss.Repo, "number": strconv.Itoa(iss.Issue.Number), "context": strconv.Itoa(tokens), "reason": reason}
+	if err := r.runCmd(ctx, "", expandArgv(c.Notify, vars), nil); err != nil {
+		r.logf("queue: %s#%d: notify the cap: %v", iss.Repo, iss.Issue.Number, err)
+	}
+}
+
+// runningByAgent counts the runs going per agent name, from the heartbeat
+// table. The caller holds r.mu.
+func (r *queueRunner) runningByAgent() map[string]int {
+	out := map[string]int{}
+	for _, run := range r.active {
+		out[run.Agent]++
+	}
+	return out
+}
+
+// defaultMaxWaitingCI is how many CI jobs may wait for a runner before the
+// queue starts nothing new. The owner chose 8 on 5 Dec, from a CI post-mortem.
+const defaultMaxWaitingCI = 8
+
+// ciWaitView is one tick's look at the CI backlog. block is set when the
+// queue must start nothing; line says why.
+type ciWaitView struct {
+	block bool
+	line  string
+}
+
+// noteCIWait counts the CI jobs waiting for a runner, summed over the
+// queue's repositories, and holds new work above cfg.MaxWaitingCI. A count
+// that cannot be read holds too, and says so: not knowing and an empty
+// backlog must not look the same. The log line and the decision row are
+// written once per change, as the disk check does. A nil env.waitingCI means
+// the caller has no probe (a test), and nothing is counted.
+func (r *queueRunner) noteCIWait() ciWaitView {
+	if r.env.waitingCI == nil {
+		return ciWaitView{}
+	}
+	view := r.measureCIWait()
+	r.mu.Lock()
+	last := r.ciWaitLine
+	r.ciWaitLine = view.line
+	r.mu.Unlock()
+	switch {
+	case view.line == last:
+	case view.block:
+		r.logf("%s", view.line)
+		r.recordDecision("", "", "", "ci_wait", view.line)
+	case last != "":
+		r.logf("ci: clear")
+		r.recordDecision("", "", "", "ci_clear", "ci: clear")
+	}
+	return view
+}
+
+func (r *queueRunner) measureCIWait() ciWaitView {
+	total := 0
+	var failed []string
+	for _, repo := range r.cfg.Repos {
+		n, err := r.env.waitingCI(repo)
+		if err != nil {
+			failed = append(failed, repo+": "+firstErrorLine(err.Error()))
+			continue
+		}
+		total += n
+	}
+	if len(failed) > 0 {
+		return ciWaitView{block: true, line: "ci: cannot count waiting jobs (" + strings.Join(failed, "; ") + "): starting no new work"}
+	}
+	if total > r.cfg.MaxWaitingCI {
+		return ciWaitView{block: true, line: fmt.Sprintf("ci: %d jobs waiting for a runner, more than %d: starting no new work", total, r.cfg.MaxWaitingCI)}
+	}
+	return ciWaitView{}
 }

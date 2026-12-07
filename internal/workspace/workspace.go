@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,56 +99,75 @@ type SyncOptions struct {
 	NoHardlinks bool
 }
 
+// SyncResult reports what Sync could not finish, so callers such as spawn can
+// tell an incomplete workspace from a ready one without re-probing disk.
+type SyncResult struct {
+	// FailedClones names the declared clones Sync failed to make or found
+	// blocked by a non-repository entry on disk, sorted.
+	FailedClones []string
+}
+
 // Sync makes the workspace directory match its manifest, idempotently.
 //
 // Its central guarantee: an existing clone is never touched. Sync creates a
 // missing clone and otherwise leaves it entirely alone -- no pull, no reset, no
 // clean -- because it may hold the only copy of unpushed work.
-func Sync(roots config.Roots, ws string, git gitx.Runner, rep Reporter, opt SyncOptions) error {
+func Sync(roots config.Roots, ws string, git gitx.Runner, rep Reporter, opt SyncOptions) (SyncResult, error) {
 	// Serialise the whole read-modify-write across processes. Without this, two
 	// agents syncing the same workspace can both find a clone dir missing and race
 	// into it, or capture-and-write the manifest last-writer-wins and lose one
 	// process's origin capture. Same lock discipline as the mirror.
-	return lockfile.With(filepath.Join(ws, syncLockName), lockfile.Options{Warn: rep.Warn}, func() error {
-		return syncLocked(roots, ws, git, rep, opt)
+	var res SyncResult
+	err := lockfile.With(filepath.Join(ws, syncLockName), lockfile.Options{Warn: rep.Warn}, func() error {
+		var syncErr error
+		res, syncErr = syncLocked(roots, ws, git, rep, opt)
+		return syncErr
 	})
+	return res, err
 }
 
-func syncLocked(roots config.Roots, ws string, git gitx.Runner, rep Reporter, opt SyncOptions) error {
+func syncLocked(roots config.Roots, ws string, git gitx.Runner, rep Reporter, opt SyncOptions) (SyncResult, error) {
+	var res SyncResult
 	m, err := manifest.Read(ws)
 	if err != nil {
-		return err
+		return res, err
 	}
 	if opt.Source == nil {
 		opt.Source = DirectSource{}
 	}
 	rep.Header("Syncing %s (%s)", m.Name, ws)
 
+	var errs []error
 	dirty := false
 	for _, name := range sortedKeys(m.Links) {
 		changed, err := syncLink(roots, ws, m, name, git, rep, opt)
-		if err != nil {
-			return err
-		}
 		dirty = dirty || changed
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
 	for _, name := range sortedKeys(m.Clones) {
-		if err := syncClone(roots, ws, m, name, git, rep, opt); err != nil {
-			return err
+		ok, err := syncClone(roots, ws, m, name, git, rep, opt)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if !ok {
+			res.FailedClones = append(res.FailedClones, name)
 		}
 	}
 	if opt.Prune {
 		if err := prune(ws, m, rep); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 	if dirty {
 		if err := m.Write(ws); err != nil {
-			return err
+			errs = append(errs, err)
+		} else {
+			rep.Note("captured origin(s) into manifest")
 		}
-		rep.Note("captured origin(s) into manifest")
 	}
-	return nil
+	return res, errors.Join(errs...)
 }
 
 func syncLink(roots config.Roots, ws string, m *manifest.Manifest, name string, git gitx.Runner, rep Reporter, opt SyncOptions) (dirty bool, err error) {
@@ -209,38 +229,40 @@ func syncLink(roots config.Roots, ws string, m *manifest.Manifest, name string, 
 	return dirty, nil
 }
 
-func syncClone(roots config.Roots, ws string, m *manifest.Manifest, name string, git gitx.Runner, rep Reporter, opt SyncOptions) error {
+func syncClone(roots config.Roots, ws string, m *manifest.Manifest, name string, git gitx.Runner, rep Reporter, opt SyncOptions) (ok bool, err error) {
 	dir := filepath.Join(ws, name)
 
 	if _, err := os.Lstat(dir); err == nil {
 		isLink, err := fslink.IsLink(dir)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if isLink {
 			rep.Warn("%s is a symlink, but the manifest declares it a clone. Remove it, then re-run.", name)
-			return nil
+			return false, nil
 		}
 		own, err := ownWorkTree(git, dir)
 		if err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return false, fmt.Errorf("%s: %w", name, err)
 		}
 		if !own {
 			// Present on disk, but not a repository of its own. Cloning would
 			// replace whatever is there, and any git command would walk up
 			// into the enclosing repository. Leave it.
 			rep.Warn("%s exists but is not the top level of its own repository, so sync left it alone: a git command here would use the enclosing repository. Remove it, then re-run, to clone it.", name)
-			return nil
+			return false, nil
 		}
 		// Present. Never touch it: it may hold the only copy of unpushed work.
 		rep.Unchanged("%s (clone)", name)
-	} else if made, err := createClone(roots, dir, m, name, git, rep, opt); err != nil || !made {
-		return err
+	} else if made, err := createClone(roots, dir, m, name, git, rep, opt); err != nil {
+		return false, err
+	} else if !made {
+		return false, nil
 	}
 
 	of, err := worktreeOf(git, dir)
 	if err != nil {
-		return fmt.Errorf("%s: cannot tell whether it is a worktree: %w\nfix: run `git -C %s rev-parse --git-dir --git-common-dir`", name, err, dir)
+		return false, fmt.Errorf("%s: cannot tell whether it is a worktree: %w\nfix: run `git -C %s rev-parse --git-dir --git-common-dir`", name, err, dir)
 	}
 	if of != "" {
 		// A linked worktree shares the checkout's config. `git remote add`
@@ -248,9 +270,12 @@ func syncClone(roots config.Roots, ws string, m *manifest.Manifest, name string,
 		for _, rn := range sortedKeys(m.Remotes[name]) {
 			rep.Warn("remote %s on %s skipped: a worktree shares its checkout's git config, so the remote would be added there", rn, name)
 		}
-		return nil
+		return true, nil
 	}
-	return addExtraRemotes(git, dir, m, name, rep)
+	if err := addExtraRemotes(git, dir, m, name, rep); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // addExtraRemotes adds manifest remotes that the clone does not have yet. A

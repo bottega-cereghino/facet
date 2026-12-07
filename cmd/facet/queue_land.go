@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 // maxMergeRefusals is how many times GitHub may refuse the same head before
@@ -34,6 +36,13 @@ const maxMergeBackoff = time.Hour
 // serialize is configured, at most one open queue pull request touching a
 // shared file lands at a time per repository, oldest first.
 //
+// While the latest finished CI run on the base branch is red, nothing
+// lands and nothing is updated in that repository, except a pull request
+// whose issue carries the fixes-main label.
+//
+// With manualMerge, a pull request that changes one of its paths, or whose
+// changed files cannot all be listed, is never merged here.
+//
 // A draft is not landed, and neither is a pull request with no checks: no
 // checks cannot tell a pull request without CI from one whose checks have
 // not been listed yet.
@@ -49,6 +58,11 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	case "", "UNKNOWN", "DRAFT", "DIRTY":
 		return false
 	}
+	// Nothing in a repository merges or updates while its base is red,
+	// unless the issue says its pull request fixes the base.
+	if r.baseHold(iss.Repo, pr.BaseRefName) != "" && !r.mayLandOnRedBase(iss) {
+		return false
+	}
 	key := landKey(iss.Repo, pr.Number)
 	// A refused merge waits on its own clock. Skip the base check until
 	// that wait is over: the pull request was up to date when the merge
@@ -60,7 +74,22 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	if r.actedOnListing(key, got.at) {
 		return false
 	}
-	if r.cfg.Serialize != nil {
+	// A pull request left to a person is said once and not merged. It is
+	// still updated when it is behind its base.
+	byItself := true
+	if r.cfg.Manual != nil {
+		if r.touchStop(iss) != "" {
+			return false
+		}
+		byItself = r.mayMergeByItself(iss, pr, got.at)
+		// With auto-merge on, an update could be what lets GitHub merge it;
+		// stopAutoMerge turns that off first.
+		if !byItself && pr.AutoMergeRequest != nil {
+			r.markLanded(key, got.at)
+			return false
+		}
+	}
+	if byItself && r.cfg.Serialize != nil {
 		waiting, err := r.waitSerialized(iss, pr, got)
 		if err != nil {
 			r.markLanded(key, got.at)
@@ -88,6 +117,10 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 			return false
 		}
 		return r.updatePR(iss, pr)
+	}
+	if !byItself {
+		r.markLanded(key, got.at)
+		return false
 	}
 	if mergedRepo[iss.Repo] {
 		return false
@@ -199,6 +232,165 @@ func (r *queueRunner) clearFailure(holds map[string]*retryHold, key string) {
 	r.mu.Unlock()
 }
 
+// decisionManual is the decision log row for a pull request the queue
+// leaves for a person to merge.
+const decisionManual = "manual"
+
+// mayMergeByItself reports whether the queue may merge pr: none of its
+// changed files matches manualMerge. It fails closed: a list that cannot be
+// read, or is not complete, is not a yes. A pull request it holds gets one
+// comment that says why and who merges it.
+func (r *queueRunner) mayMergeByItself(iss queuedIssue, pr ghx.OpenPR, listed time.Time) bool {
+	if r.cfg.Manual == nil {
+		return true
+	}
+	v, ok := r.manualVerdictFor(iss, pr, listed)
+	if !ok {
+		return false
+	}
+	if !v.Holds() {
+		return true
+	}
+	r.sayManual(iss, pr, v)
+	return false
+}
+
+// manualVerdictFor reads pr's changed files and matches them. A holding
+// answer is kept for as long as the head and the base are the same, and
+// one that holds nothing for the listing it was read for. ok is false when
+// the files cannot be read; they are read again after a growing wait.
+func (r *queueRunner) manualVerdictFor(iss queuedIssue, pr ghx.OpenPR, listed time.Time) (mergehold.Verdict, bool) {
+	key := landKey(iss.Repo, pr.Number)
+	r.mu.Lock()
+	v, cached := r.manualSeen[key]
+	r.mu.Unlock()
+	if cached && v.Head == pr.HeadRefOid && v.Base == pr.BaseRefName && (v.Holds() || v.Listed.Equal(listed)) {
+		return v, true
+	}
+	if r.env.changedFiles == nil {
+		r.noteOnce(key+" manual", "missing", func() {
+			r.logf("queue: %s PR #%d: cannot list changed files; not merging", iss.key(), pr.Number)
+		})
+		return mergehold.Verdict{}, false
+	}
+	if !r.mayRetry(r.manualReadHolds, key, pr.HeadRefOid) {
+		return mergehold.Verdict{}, false
+	}
+	v = mergehold.Verdict{Head: pr.HeadRefOid, Base: pr.BaseRefName, Listed: listed}
+	files, err := r.env.changedFiles(iss.Repo, pr.Number, pr.BaseRefName, pr.HeadRefOid)
+	switch {
+	case errors.Is(err, ghx.ErrFilesIncomplete):
+		v.Incomplete = true
+	case err != nil:
+		wait := r.noteFailure(r.manualReadHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: list changed files: %v; not merging, reading again after %s", iss.key(), pr.Number, err, wait)
+		return mergehold.Verdict{}, false
+	}
+	// An incomplete list still names what it does show.
+	v.Files = r.cfg.Manual.Rule(iss.Repo).Matches(files)
+	r.clearFailure(r.manualReadHolds, key)
+	r.mu.Lock()
+	r.manualSeen[key] = v
+	r.mu.Unlock()
+	return v, true
+}
+
+// heldForManual reports whether the queue already found that pr, at this
+// head, waits for a person.
+func (r *queueRunner) heldForManual(repo string, pr ghx.OpenPR) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.manualSeen[landKey(repo, pr.Number)]
+	return ok && v.Head == pr.HeadRefOid && v.Base == pr.BaseRefName && v.Holds()
+}
+
+// manualHolds reports whether pr, whose listed files are files, waits for a
+// person.
+func (r *queueRunner) manualHolds(repo string, pr ghx.OpenPR, files []string) bool {
+	if r.cfg.Manual == nil {
+		return false
+	}
+	return r.heldForManual(repo, pr) || len(r.cfg.Manual.Rule(repo).Matches(files)) > 0
+}
+
+// sayManual comments on the pull request, once, which files hold it and who
+// merges it. It comments again only for a file it has not named. It adds no
+// label and starts nothing. A comment that fails is tried again after a
+// growing wait.
+func (r *queueRunner) sayManual(iss queuedIssue, pr ghx.OpenPR, v mergehold.Verdict) {
+	key := landKey(iss.Repo, pr.Number)
+	r.mu.Lock()
+	said := r.state != nil && r.state.Manual[key] != nil && r.state.Manual[key].Covers(v)
+	r.mu.Unlock()
+	if said {
+		return
+	}
+	who := r.cfg.Manual.Rule(iss.Repo).Who
+	why := v.Why()
+	if r.dry {
+		r.noteOnce(key+" manual", pr.HeadRefOid, func() {
+			r.logf("dry-run: would leave %s PR #%d for %s to merge: %s", iss.key(), pr.Number, who, why)
+		})
+		return
+	}
+	if r.env.comment == nil || r.state == nil {
+		r.noteOnce(key+" manual", pr.HeadRefOid, func() {
+			r.logf("queue: %s PR #%d: left for %s to merge: %s", iss.key(), pr.Number, who, why)
+		})
+		return
+	}
+	if !r.mayRetry(r.manualSayHolds, key, pr.HeadRefOid) {
+		return
+	}
+	if err := r.env.comment(iss.Repo, pr.Number, mergehold.Comment(v, who)); err != nil {
+		wait := r.noteFailure(r.manualSayHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: left for %s to merge; comment: %v; trying again after %s", iss.key(), pr.Number, who, err, wait)
+		return
+	}
+	r.clearFailure(r.manualSayHolds, key)
+	r.mu.Lock()
+	rec := r.state.Manual[key]
+	if rec == nil {
+		rec = &mergehold.Record{}
+		r.state.Manual[key] = rec
+	}
+	rec.Add(v)
+	r.mu.Unlock()
+	r.saveState()
+	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), "land", decisionManual, fmt.Sprintf("PR #%d waits for %s: %s", pr.Number, who, why))
+	r.logf("queue: %s PR #%d: left for %s to merge: %s", iss.key(), pr.Number, who, why)
+}
+
+// stopAutoMerge turns GitHub's auto-merge off on a queue pull request the
+// queue may not merge: left on, GitHub would merge it once its checks pass.
+// A list of files that cannot be read counts as may not.
+func (r *queueRunner) stopAutoMerge(iss queuedIssue, pr ghx.OpenPR, listed time.Time) {
+	if r.cfg.Manual == nil || pr.AutoMergeRequest == nil || r.touchStop(iss) != "" {
+		return
+	}
+	if r.mayMergeByItself(iss, pr, listed) {
+		return
+	}
+	key := landKey(iss.Repo, pr.Number)
+	if r.dry {
+		r.noteOnce(key+" automerge", pr.HeadRefOid, func() {
+			r.logf("dry-run: would turn auto-merge off on %s PR #%d", iss.key(), pr.Number)
+		})
+		return
+	}
+	if r.env.disableAutoMerge == nil || !r.mayRetry(r.autoMergeHolds, key, pr.HeadRefOid) {
+		return
+	}
+	if err := r.env.disableAutoMerge(iss.Repo, pr.Number); err != nil {
+		wait := r.noteFailure(r.autoMergeHolds, key, pr.HeadRefOid)
+		r.logf("queue: %s PR #%d: turn auto-merge off: %v\nfix: turn it off on the pull request; trying again after %s", iss.key(), pr.Number, err, wait)
+		return
+	}
+	r.clearFailure(r.autoMergeHolds, key)
+	r.forgetListing(iss.Repo)
+	r.logf("queue: %s PR #%d: turned auto-merge off", iss.key(), pr.Number)
+}
+
 // mergePR merges a green, up to date pull request with the repository's
 // own method. A merge GitHub refuses is logged, never forced, and retried
 // with a growing wait. It reports whether the pull request was merged (or
@@ -230,6 +422,7 @@ func (r *queueRunner) mergePR(ctx context.Context, iss queuedIssue, pr ghx.OpenP
 	r.mu.Lock()
 	delete(r.state.Fixes, k)
 	delete(r.state.Merges, key)
+	delete(r.state.Manual, key)
 	delete(r.stalls, key)
 	r.mu.Unlock()
 	r.saveState()
@@ -307,8 +500,10 @@ func (r *queueRunner) noteMergeRefusal(iss queuedIssue, pr ghx.OpenPR, cause err
 	}
 	h := r.state.Merges[key]
 	if h == nil || h.Head != pr.HeadRefOid || h.Checks != fp {
-		h = &mergeHold{Head: pr.HeadRefOid, Checks: fp}
+		h = &mergeHold{Issue: iss.key(), Head: pr.HeadRefOid, Checks: fp}
 		r.state.Merges[key] = h
+	} else if h.Issue == "" {
+		h.Issue = iss.key()
 	}
 	if h.Stopped {
 		r.mu.Unlock()
@@ -519,4 +714,98 @@ func (r *queueRunner) mergeMethodFor(repo, branch string) (string, error) {
 	r.mergeMethods[key] = cachedMergeMethod{method: m, at: now}
 	r.mu.Unlock()
 	return m, nil
+}
+
+// mainFixLabel on an issue lets its pull request land while the base branch
+// is red, so a fix for a broken main can recover it.
+const mainFixLabel = "fixes-main"
+
+// baseRunTTL is how long the runs of a base branch stay cached.
+const baseRunTTL = time.Minute
+
+// cachedBaseHold is one base branch's red reason, cached for baseRunTTL.
+type cachedBaseHold struct {
+	why string
+	at  time.Time
+}
+
+// baseRedReason is why the base branch is red, or empty. Each workflow is
+// judged by its latest finished run. A run still in progress or queued does
+// not clear an earlier failure. A cancelled, skipped, neutral or stale run
+// was superseded and is passed over for the run before it. A workflow with
+// no finished run says nothing.
+func baseRedReason(runs []ghx.BranchRun) string {
+	sorted := append([]ghx.BranchRun(nil), runs...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].CreatedAt > sorted[j].CreatedAt })
+	seen := map[string]bool{}
+	var red []string
+	for _, run := range sorted {
+		if seen[run.WorkflowName] || !strings.EqualFold(run.Status, "completed") {
+			continue
+		}
+		switch strings.ToLower(run.Conclusion) {
+		case "cancelled", "skipped", "neutral", "stale", "":
+			continue
+		case "success":
+		default:
+			red = append(red, fmt.Sprintf("%s run %d is %s", run.WorkflowName, run.ID, strings.ToLower(run.Conclusion)))
+		}
+		seen[run.WorkflowName] = true
+	}
+	sort.Strings(red)
+	return strings.Join(red, "; ")
+}
+
+// baseHold is why nothing lands in repo now: its base branch is red, or its
+// runs cannot be read. Empty means nothing is held. It logs the reason once
+// per repo state and logs again when the state changes or the hold ends.
+func (r *queueRunner) baseHold(repo, branch string) string {
+	if r.env.baseRuns == nil {
+		return ""
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return ""
+	}
+	key := repo + "\n" + branch
+	now := r.env.now()
+	r.mu.Lock()
+	got, ok := r.baseHolds[key]
+	r.mu.Unlock()
+	if !ok || now.Sub(got.at) >= baseRunTTL {
+		runs, err := r.env.baseRuns(repo, branch)
+		why := ""
+		if err != nil {
+			why = fmt.Sprintf("cannot read the runs of %s: %v", branch, err)
+		} else {
+			why = baseRedReason(runs)
+		}
+		got = cachedBaseHold{why: why, at: now}
+		r.mu.Lock()
+		r.baseHolds[key] = got
+		r.mu.Unlock()
+	}
+	if got.why == "" {
+		r.mu.Lock()
+		delete(r.noted, key+" base red")
+		r.mu.Unlock()
+		return ""
+	}
+	r.noteOnce(key+" base red", got.why, func() {
+		r.logf("queue: %s: %s is red (%s); landing nothing there until it is green; a pull request whose issue has the %s label may land", repo, branch, got.why, mainFixLabel)
+	})
+	return got.why
+}
+
+// mayLandOnRedBase reports whether the issue carries the fixes-main label
+// now. It reads the issue again; an issue that cannot be read does not ask.
+func (r *queueRunner) mayLandOnRedBase(iss queuedIssue) bool {
+	if r.env.issue == nil {
+		return false
+	}
+	got, err := r.env.issue(iss.Repo, iss.Issue.Number)
+	if err != nil || got == nil {
+		return false
+	}
+	return hasLabel(got, mainFixLabel)
 }

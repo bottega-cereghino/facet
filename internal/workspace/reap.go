@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -28,7 +29,7 @@ func Reap(st *IssueState, git gitx.Runner) error {
 		}
 	}
 	if st.Worktree {
-		return removeWorktree(git, st.Clone[0].WorktreeOf, st.Dir)
+		return removeWorktree(git, st.Clone[0].WorktreeOf, st.Dir, st.ForceLock)
 	}
 	for _, c := range st.Clone {
 		if c.WorktreeOf == "" {
@@ -44,11 +45,51 @@ func Reap(st *IssueState, git gitx.Runner) error {
 		if !isUnder(realPath(st.Dir), realPath(p)) {
 			return fmt.Errorf("the clone %s leads to %s, outside the workspace; left alone\nfix: remove the link by hand, then reap again", p, realPath(p))
 		}
-		if err := removeWorktree(git, c.WorktreeOf, p); err != nil {
+		if err := removeWorktree(git, c.WorktreeOf, p, st.ForceLock); err != nil {
 			return err
 		}
 	}
-	return removeAllForce(st.Dir)
+	// Rename first. A delete that stops partway may already have removed
+	// .workspace.json, and no sweep would see what is left. The new name marks
+	// the rest for FinishReaping.
+	gone := filepath.Join(filepath.Dir(st.Dir), ReapingPrefix+filepath.Base(st.Dir))
+	if err := os.Rename(st.Dir, gone); err != nil {
+		return fmt.Errorf("could not rename %s to %s before deleting it: %w\nfix: remove %s by hand, or reap again", st.Dir, gone, err, st.Dir)
+	}
+	if reapHook != nil {
+		reapHook(gone)
+	}
+	return removeAllForce(gone)
+}
+
+// ReapingPrefix names a workspace directory whose delete has begun.
+const ReapingPrefix = ".facet-reaping-"
+
+// reapHook, set only by tests, runs between the rename and the delete.
+var reapHook func(dir string)
+
+// FinishReaping deletes what an interrupted Reap left under root: each
+// directory named ReapingPrefix*. It returns the paths it deleted. A symlink
+// or a file with that name is not one of ours and is left alone.
+func FinishReaping(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var done []string
+	var errs []error
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), ReapingPrefix) {
+			continue
+		}
+		p := filepath.Join(root, e.Name())
+		if err := removeAllForce(p); err != nil {
+			errs = append(errs, fmt.Errorf("could not finish deleting %s: %w", p, err))
+			continue
+		}
+		done = append(done, p)
+	}
+	return done, errors.Join(errs...)
 }
 
 // isUnder reports whether path is root or lies beneath it.

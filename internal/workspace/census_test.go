@@ -129,7 +129,7 @@ func TestCensusLooksInsideRepositoriesAtRebuiltNames(t *testing.T) {
 			if err := m.Write(ws); err != nil {
 				t.Fatal(err)
 			}
-			if err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+			if _, err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 				t.Fatal(err)
 			}
 			mkdirs(t, filepath.Join(ws, name, "notes", ".Git"))

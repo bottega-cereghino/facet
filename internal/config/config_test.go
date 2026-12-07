@@ -78,3 +78,98 @@ func TestResolveWorkspaceDoesNotWalkUp(t *testing.T) {
 		t.Errorf("ResolveWorkspace(%s) = %s; it resolved somewhere other than the directory it was given", repoDir, got)
 	}
 }
+
+func isolateConfigEnv(t *testing.T) (home, xdg, workspaces string) {
+	t.Helper()
+	tmp := t.TempDir()
+	home = filepath.Join(tmp, "home")
+	xdg = filepath.Join(tmp, "xdg")
+	workspaces = filepath.Join(tmp, "workspaces")
+	for _, d := range []string{home, xdg, workspaces} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("FACET_WORKSPACES", workspaces)
+	t.Setenv("FACET_PROJECTS", filepath.Join(tmp, "projects"))
+	t.Setenv("FACET_MIRRORS", "")
+	t.Setenv("FACET_ROUTING", "")
+	t.Setenv("FACET_KNOWLEDGE", "")
+	return home, xdg, workspaces
+}
+
+func TestLoadDefaultsToXDGConfigHome(t *testing.T) {
+	_, xdg, _ := isolateConfigEnv(t)
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRouting := filepath.Join(xdg, "facet", "routing.json")
+	wantKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	if r.Routing != wantRouting {
+		t.Errorf("Routing = %q, want %q", r.Routing, wantRouting)
+	}
+	if r.Knowledge != wantKnowledge {
+		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
+	}
+}
+
+func TestLoadDefaultsToHomeDotConfigWithoutXDG(t *testing.T) {
+	home, _, _ := isolateConfigEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRouting := filepath.Join(home, ".config", "facet", "routing.json")
+	wantKnowledge := filepath.Join(home, ".config", "facet", "knowledge")
+	if r.Routing != wantRouting {
+		t.Errorf("Routing = %q, want %q", r.Routing, wantRouting)
+	}
+	if r.Knowledge != wantKnowledge {
+		t.Errorf("Knowledge = %q, want %q", r.Knowledge, wantKnowledge)
+	}
+}
+
+func TestLoadIgnoresOldWorkspacesRootLocations(t *testing.T) {
+	_, xdg, workspaces := isolateConfigEnv(t)
+
+	// A routing table and knowledge dir left under the workspaces root are not read.
+	oldRouting := filepath.Join(workspaces, ".tools", "routing.json")
+	if err := os.MkdirAll(filepath.Dir(oldRouting), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldRouting, []byte(`{"version":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspaces, ".knowledge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	wantRouting := filepath.Join(xdg, "facet", "routing.json")
+	wantKnowledge := filepath.Join(xdg, "facet", "knowledge")
+	if r.Routing != wantRouting || r.Knowledge != wantKnowledge {
+		t.Errorf("got (%q, %q), want (%q, %q)", r.Routing, r.Knowledge, wantRouting, wantKnowledge)
+	}
+
+	// Explicit env vars override the defaults.
+	customRouting := filepath.Join(t.TempDir(), "custom-routing.json")
+	customKnowledge := filepath.Join(t.TempDir(), "custom-knowledge")
+	t.Setenv("FACET_ROUTING", customRouting)
+	t.Setenv("FACET_KNOWLEDGE", customKnowledge)
+	r, err = Load()
+	if err != nil {
+		t.Fatalf("Load with overrides: %v", err)
+	}
+	if r.Routing != customRouting || r.Knowledge != customKnowledge {
+		t.Errorf("got (%q, %q), want overrides (%q, %q)", r.Routing, r.Knowledge, customRouting, customKnowledge)
+	}
+}

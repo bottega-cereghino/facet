@@ -19,6 +19,7 @@ func TestUpsertScope(t *testing.T) {
 		want  string
 		// changed reports whether the body should differ from the input.
 		changed bool
+		wantErr bool
 	}{
 		{
 			name:    "replaces an existing section, leaves its neighbours alone",
@@ -56,11 +57,12 @@ func TestUpsertScope(t *testing.T) {
 			changed: true,
 		},
 		{
-			name:    "a form's checkbox rendering is replaced by the confirmed set",
+			name:    "a form's checkbox rendering is refused rather than overwritten",
 			body:    "### Repos in scope\n\n- [x] platform\n- [ ] infra\n\n### Blocked by\n\n_No response_\n",
 			repos:   []string{"platform"},
-			want:    "### Repos in scope\n\nplatform\n\n### Blocked by\n\n_No response_\n",
-			changed: true,
+			want:    "### Repos in scope\n\n- [x] platform\n- [ ] infra\n\n### Blocked by\n\n_No response_\n",
+			changed: false,
+			wantErr: true,
 		},
 		{
 			name:    "an empty repo set never rewrites the body",
@@ -102,15 +104,24 @@ func TestUpsertScope(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, changed := UpsertScope(tt.body, tt.repos)
+			got, changed, err := UpsertScope(tt.body, tt.repos)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
 			if got != tt.want {
 				t.Errorf("body:\n%q\nwant:\n%q", got, tt.want)
 			}
 			if changed != tt.changed {
 				t.Errorf("changed = %v, want %v", changed, tt.changed)
 			}
+			if tt.wantErr {
+				return
+			}
 			// Running it again must be a no-op, whatever the first pass did.
-			again, changedAgain := UpsertScope(got, tt.repos)
+			again, changedAgain, err := UpsertScope(got, tt.repos)
+			if err != nil {
+				t.Fatalf("second pass failed: %v", err)
+			}
 			if changedAgain {
 				t.Errorf("second pass reported a change")
 			}
@@ -124,8 +135,11 @@ func TestUpsertScope(t *testing.T) {
 // The whole point is that a rewritten body still routes to the same repos.
 func TestUpsertScopeRoundTrips(t *testing.T) {
 	r := load(t)
-	body := "### Summary\n\nx\n\n### Repos in scope\n\n- [x] gateway\n- [ ] infra-core\n\n### Acceptance\n\ny\n"
-	out, changed := UpsertScope(body, []string{"platform", "gateway"})
+	body := "### Summary\n\nx\n\n### Repos in scope\n\ngateway\n\n### Acceptance\n\ny\n"
+	out, changed, err := UpsertScope(body, []string{"platform", "gateway"})
+	if err != nil {
+		t.Fatalf("UpsertScope: %v", err)
+	}
 	if !changed {
 		t.Fatal("expected a rewrite")
 	}
@@ -187,9 +201,9 @@ func TestUpsertScopeKeepsNeighboursByteForByte(t *testing.T) {
 	} {
 		body := before + "## Repos in scope\n\nlegacy\n\n" + after
 		want := before + "## Repos in scope\n\nplatform\n\n" + after
-		got, changed := UpsertScope(body, []string{"platform"})
-		if got != want || !changed {
-			t.Errorf("UpsertScope(%q)\n= %q, %v\nwant %q, true", body, got, changed, want)
+		got, changed, err := UpsertScope(body, []string{"platform"})
+		if err != nil || got != want || !changed {
+			t.Errorf("UpsertScope(%q)\n= %q, %v, %v\nwant %q, true, nil", body, got, changed, err, want)
 		}
 	}
 }
@@ -201,5 +215,34 @@ func TestScopeFieldEndsAtAnH1(t *testing.T) {
 	body := "## Repos in scope\n\nplatform\n\n# Notes\n\ngateway is mentioned here only in passing\n"
 	if got := r.scopeField(body); !reflect.DeepEqual(got, []string{"platform"}) {
 		t.Errorf("scopeField = %v, want [platform]", got)
+	}
+}
+
+// UpsertScope must not silently destroy prose or checkboxes in an existing
+// "Repos in scope" section.
+func TestUpsertScopePreservesProseAndCheckboxes(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "checkboxes",
+			body: "### Repos in scope\n\n- [x] platform\n- [ ] infra\n\n### Blocked by\n\n_No response_\n",
+		},
+		{
+			name: "prose",
+			body: "## Repos in scope\n\nplatform — only the CLI, not the server.\n\n## Notes\n\nkeep\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed, err := UpsertScope(tc.body, []string{"platform", "gateway"})
+			if err == nil {
+				t.Errorf("UpsertScope accepted %s without error", tc.name)
+			}
+			if changed || got != tc.body {
+				t.Errorf("UpsertScope overwrote %s:\ngot:  %q\nwant: %q", tc.name, got, tc.body)
+			}
+		})
 	}
 }

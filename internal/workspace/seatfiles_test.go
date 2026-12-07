@@ -46,7 +46,7 @@ func TestSyncLeavesTheSeatFilesAlone(t *testing.T) {
 	// Twice: once creating the clone, once with everything already in place,
 	// because the two paths through Sync are different.
 	for i := range 2 {
-		if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+		if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 			t.Fatalf("sync %d: %v", i+1, err)
 		}
 		for name, want := range files {
@@ -75,7 +75,7 @@ func TestSyncPruneLeavesTheSeatFilesAlone(t *testing.T) {
 	if err := os.WriteFile(seatPath, []byte("w-example-original\n"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Prune: true}); err != nil {
+	if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Prune: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(seatPath)

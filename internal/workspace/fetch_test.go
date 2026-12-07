@@ -98,7 +98,7 @@ func TestSharedFetchFetchesEachRepositoryOnce(t *testing.T) {
 		if err := m.Write(ws); err != nil {
 			t.Fatal(err)
 		}
-		if err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
+		if _, err := Sync(roots, ws, gitx.Git{}, quiet(), SyncOptions{Worktrees: true}); err != nil {
 			t.Fatal(err)
 		}
 		if !isGitFile(t, filepath.Join(ws, "repo")) {
@@ -191,7 +191,7 @@ func TestReapHoldsWorkWhenTheFetchFailsAndOnlyAStaleRemoteRefHasIt(t *testing.T)
 		if err := m.Write(ws); err != nil {
 			t.Fatal(err)
 		}
-		if err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
+		if _, err := Sync(testRoots(root), ws, gitx.Git{}, quiet(), SyncOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		clone = filepath.Join(ws, "repo")

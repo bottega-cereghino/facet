@@ -20,11 +20,12 @@ const (
 // Decisions the report counts. The others (start, skip, fix_start, held,
 // released) are spelled where they are written.
 const (
-	decisionExitOK   = "exit_ok"
-	decisionExitFail = "exit_fail"
-	decisionLanded   = "landed"
-	decisionBlocked  = "blocked"
-	decisionError    = "error"
+	decisionExitOK     = "exit_ok"
+	decisionExitFail   = "exit_fail"
+	decisionSessionCap = "session_cap"
+	decisionLanded     = "landed"
+	decisionBlocked    = "blocked"
+	decisionError      = "error"
 )
 
 // queueDecision is one JSONL record written to the shared dispatch decision log.
@@ -116,11 +117,15 @@ func (r *queueRunner) recordHold(held string) {
 // writes nothing until another row for the issue, or a new reason, comes.
 // A failed write logs a warning and never stops the queue.
 func (r *queueRunner) recordDecision(repo, issue, lane, decision, why string) {
+	r.recordDecisionAt(r.env.now(), repo, issue, lane, decision, why)
+}
+
+func (r *queueRunner) recordDecisionAt(at time.Time, repo, issue, lane, decision, why string) {
 	if r.dry || r.cfg.Decisions == "" {
 		return
 	}
 	row := queueDecision{
-		At:       r.env.now().Format(time.RFC3339),
+		At:       at.Format(time.RFC3339),
 		Repo:     repo,
 		Issue:    issue,
 		Lane:     lane,
@@ -184,6 +189,9 @@ func (r *queueRunner) laneFor(iss queuedIssue) string {
 		return ""
 	}
 	if label == "" {
+		if r.cfg.hasLanes() {
+			return "lane"
+		}
 		return "default"
 	}
 	return label

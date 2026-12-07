@@ -49,10 +49,57 @@
   "serialize": {
     "paths": ["**/*baseline*", "**/config.json", "**/*.lock", "package-lock.json", "go.sum"]
   },
+  "manualMerge": {
+    "paths": [
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "**/CLAUDE.local.md",
+      "**/GEMINI.md",
+      "fleet/rules.md",
+      "fleet/lead.md",
+      "**/.claude/**",
+      "**/.codex/**",
+      "**/.gemini/**",
+      "**/.claude-plugin/**",
+      "**/skills/**",
+      "**/*mcp*.json",
+      "**/hooks/hooks.json",
+      "hooks/**",
+      "**/.githooks/**",
+      "**/.husky/**",
+      "**/*lefthook*",
+      "**/.pre-commit-config.yaml",
+      ".github/workflows/**",
+      ".github/actions/**",
+      "**/AGENTS.override.md",
+      ".github/copilot-instructions.md",
+      "**/agents/**",
+      "**/commands/**",
+      "**/action.yml",
+      "**/action.yaml",
+      "**/mise.toml",
+      "**/.mise.toml",
+      "**/.envrc",
+      "**/renovate.json",
+      "**/CODEOWNERS"
+    ],
+    "who": "a maintainer of the repository",
+    "repos": {
+      "acme/widgets": {
+        "who": "the widgets lead",
+        "paths": ["scripts/format-on-write.sh"]
+      }
+    }
+  },
   "cap": {
     "labels": ["standards", "ci"],
     "share": [1, 3],
     "passes": ["standards-check", "{repo}"]
+  },
+  "sessionCap": {
+    "limit": 300000,
+    "interval": "30s",
+    "notify": ["notify", "{repo}#{number} run ended at {context} tokens: {reason}"]
   },
   "disk": {
     "minFreeGB": 20,
@@ -60,17 +107,18 @@
   },
   "agents": [
     {
-      "label": "codex",
-      "bundle": 1,
-      "command": ["agent", "--for", "codex", "--effort", "{effort}", "{prompt}"]
-    },
-    {
-      "label": "gemini",
+      "lane": "gemini",
+      "max": 3,
       "command": ["agent", "--for", "gemini", "--effort", "{effort}", "{prompt}"]
     },
     {
-      "label": "",
-      "command": ["agent", "--effort", "{effort}", "{prompt}"]
+      "lane": "codex",
+      "max": 2,
+      "command": ["agent", "--for", "codex", "--effort", "{effort}", "{prompt}"]
+    },
+    {
+      "lane": "claude",
+      "command": ["agent", "--for", "claude", "--effort", "{effort}", "{prompt}"]
     }
   ]
 }
