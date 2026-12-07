@@ -476,26 +476,12 @@ replace the empty-label default agent, so the two cannot be set together. An
 agent that still carries a label (`plan-first`, say) is chosen by that label as
 before, and a `lane:` or `model:` label on an issue picks nothing.
 
-A label `lane:NAME` is a preference for the agent that carries it. When `lanes`
-is set, the queue runs `lanes.command` once before each start (no shell, three
-seconds). The command prints JSON, `{"lanes":[{"lane":"name","room":"yes"}]}`,
-with `room` of `yes`, `no` or `unknown`. `key` is read as well as `lane`. When
-the matched agent's lane has room `no`, that same tick starts the empty-label
-agent instead. The queue does not choose among plans itself: the empty-label
-command does. The start is logged with `fallback_from`, and `{fallback_from}`
-in the command is the lane name (empty when the labelled agent runs). When
-`lanes.log` is set, the queue appends one JSON line there:
-
-```json
-{"at":"2026-11-23T18:00:00Z","repo":"acme/widgets","issue":7,"fallback_from":"grok","agent":"default"}
-```
-
-A relative `lanes.log` is beside the config file. A dry run prints the
-fallback and writes no line. Any room other than `no`, a lane the answer does
-not name, or a command that fails or prints nothing usable, keeps the labelled
-agent: a missing answer is not "no room". A `model:` label is not a preference.
-It keeps its agent, so an issue that needs that agent waits on it. With `lanes`
-omitted, a `lane:` label is an ordinary agent label.
+When `lanes` is set, the queue runs `lanes.command` once before each start (no
+shell, three seconds). The command prints JSON,
+`{"lanes":[{"lane":"name","room":"yes"}]}`, with `room` of `yes`, `no` or
+`unknown`. `key` is read as well as `lane`. A lane the answer does not name, or
+a command that fails or prints nothing usable, leaves every lane open: a
+missing answer is not "no room".
 
 The command is an argument list, not a shell command. One argument contains
 `{prompt}`, and that is where the task text goes. The issue title is
@@ -512,7 +498,7 @@ never passed through a shell.
 | `label` | which label marks an issue as queued. Omitted means `next`. |
 | `priorities` | a file of repository names, one per line, highest first. A `#` starts a comment. A relative path is beside the config file. Omitted means projects are not ranked. |
 | `repos` | the `owner/name` repositories to read. |
-| `prompt` | the task text. `{repo}` `{number}` `{title}` `{workspace}` `{label}` `{url}` `{effort}` `{issues}` `{bundle}` `{labels}` `{fallback_from}` `{marker}`. `{marker}` is the line the agent ends its pull request's description with when `fix` is set (below), and empty otherwise. `{labels}` is the issue's labels, comma-separated. `{fallback_from}` is the lane a preference gave up, or empty. |
+| `prompt` | the task text. `{repo}` `{number}` `{title}` `{workspace}` `{label}` `{url}` `{effort}` `{issues}` `{bundle}` `{labels}` `{marker}`. `{marker}` is the line the agent ends its pull request's description with when `fix` is set (below), and empty otherwise. `{labels}` is the issue's labels, comma-separated. |
 | `agents` | one command per label. `{prompt}` is the task text. `{effort}` is the effort word. `bundle` is how many issues that command takes from one repository in one run. Omitted means 1. The maximum is 5. A command that exits 75 (EX_TEMPFAIL) ran nothing: the issue is tried again after `wait`, and no try is counted. Any other non-zero exit is a failed try. |
 | `effort` | `default` (omitted means `medium`) and `labels`, a map from an issue label to an effort. |
 | `state` | the state file's path. A relative path is beside the config file. Required when `fix` or `cap` is set. Unused when neither is set. While the queue runs it holds an exclusive lock on the file beside it named `<state>.lock`, and a second queue on the same state file refuses to start, with the fix. |
@@ -520,7 +506,7 @@ never passed through a shell.
 | `census` | the census file's path (below). A relative path is beside the config file. Omitted means no census is written. |
 | `decisions` | JSONL file where dispatch decisions (`held`, `released`, `start`, `fix_start`, `skip`, `disk`, `disk_clear`, `ci_wait`, `ci_clear`) are appended, one object per line with `source: "queue"`. A relative path is beside the config file. Omitted uses `FACET_QUEUE_GATE_LOG` or `~/.local/state/fleet/queue-gate.jsonl`. A `skip` row is written once per change of reason for an issue: the same reason on the next ticks writes nothing, a new reason writes again, and so does a skip after the issue started or ended a run. A restart writes each standing skip once more. Rows of every other kind are unchanged. A failed write never stops the queue. |
 | `fix` | how the queue repairs its own red or conflicting pull requests (below). Omitted means the queue never returns to a pull request, and needs no state file. |
-| `lanes` | `command`, a program that prints which lanes have room, and `log`, a JSONL file a fallback row is appended to. Omitted means a `lane:` label always runs its own agent. |
+| `lanes` | `command`, a program that prints which lanes have room. Omitted means every lane is open. |
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
 | `maxWaitingCI` | the most CI jobs that may wait for a runner, counted over `repos`, before the queue starts nothing new. Default 8: 8 waiting starts, 9 holds. A count that cannot be read holds too and is logged, never taken as zero. The log line and a `ci_wait`/`ci_clear` decision row are written once per change. Landing and fixes continue. |
