@@ -51,10 +51,9 @@ runs (`brew install shfmt`).
 
 ## CI
 
-- `ci.yml`: `linux` runs each `make` target as its own step; `macos` runs
-  build and test after linux passes, and skips on draft PRs and on PRs not
-  based on `main`; `renovate` validates `renovate.json` and only warns; `ci` needs
-  `linux` and `macos` and is the one result for this workflow. A new blocking
+- `ci.yml`: `linux` runs each `make` target as its own step; there is no
+  macOS job; `renovate` validates `renovate.json` and only warns; `ci` needs
+  `linux` and is the one result for this workflow. A new blocking
   job goes into `ci`'s `needs`. Every job's `timeout-minutes` is 5 or less
   (fleet standard ci-time).
 - `security.yml`: gitleaks on the PR's commits (full history on main and
@@ -70,7 +69,7 @@ runs (`brew install shfmt`).
   fails on a new alert of error severity or of high security severity and
   above. It was seen red on a planted command injection (#223). It is not a
   required check, so read it before merging.
-- The `main` ruleset requires `linux`, `macos`, `ci`, `pr-title`, `test-change`,
+- The `main` ruleset requires `linux`, `ci`, `pr-title`, `test-change`,
   "Committed secrets" and "Workflow audit", a PR,
   linear history and an up-to-date branch. Squash is the only merge method,
   and the squash commit takes the PR title.
