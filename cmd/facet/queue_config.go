@@ -268,7 +268,7 @@ func (f queueFile) normalize(configPath string) (queueConfig, error) {
 		}
 		cfg.Decisions = p
 	}
-	cfg.Lanes, err = normalizeLanes(configPath, f.Lanes)
+	cfg.Lanes, err = normalizeLanes(f.Lanes)
 	if err != nil {
 		return queueConfig{}, err
 	}

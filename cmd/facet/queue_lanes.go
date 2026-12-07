@@ -30,7 +30,7 @@ type queueLanes struct {
 	Command []string
 }
 
-func normalizeLanes(configPath string, raw *queueLanesFile) (*queueLanes, error) {
+func normalizeLanes(raw *queueLanesFile) (*queueLanes, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -103,15 +103,6 @@ func (c queueConfig) roomsWithCapacity(rooms map[string]string, running map[stri
 		}
 	}
 	return out
-}
-
-func (c queueConfig) defaultAgent() (queueAgent, error) {
-	for i := range c.Agents {
-		if strings.TrimSpace(c.Agents[i].Label) == "" && c.Agents[i].Lane == "" {
-			return c.Agents[i], nil
-		}
-	}
-	return queueAgent{}, fmt.Errorf("no default agent\nfix: add an agents entry with an empty label")
 }
 
 // refreshRooms runs the lanes command once for this tick. A failure leaves
