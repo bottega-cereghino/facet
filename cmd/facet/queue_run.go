@@ -365,8 +365,8 @@ type queueRunner struct {
 	// row for the issue clears it, so a skip after a run writes again. It is
 	// guarded by decisionMu and empty after a restart.
 	lastSkip map[string]string
-	// rooms is this tick's lanes answer. Nil means a lane label keeps its
-	// agent. The map is not mutated after refreshRooms returns.
+	// rooms is this tick's lanes answer. Nil means every lane is open. The
+	// map is not mutated after refreshRooms returns.
 	rooms map[string]string
 	// pickRooms is rooms plus a "no" for each model lane at its max, as of
 	// the last pick. The run that pick starts resolves its lane from it, so
@@ -374,8 +374,6 @@ type queueRunner struct {
 	// when the last pick found every model lane closed or full.
 	pickRooms map[string]string
 	noLane    bool
-	// fallbackMu keeps two runs from appending the lanes log at once.
-	fallbackMu sync.Mutex
 	// active, lastError and heartbeatMu back the heartbeat file.
 	active      map[string]heartbeatRun
 	lastError   string
@@ -1066,7 +1064,7 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
 	agent := "default"
-	if a, _, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
+	if a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
 		agent = a.name()
 	}
 	key := run[0].key()
@@ -1143,16 +1141,12 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		}
 		return
 	}
-	argv, who, from, cmdSummary, err := r.argvFor(run, ws, effort, rooms, marker)
+	argv, who, cmdSummary, err := r.argvFor(run, ws, effort, rooms, marker)
 	if err != nil {
 		r.setLastError(err.Error())
 		r.logf("queue: %s#%d: %v", iss.Repo, iss.Issue.Number, err)
 		r.deferAll(run, r.deferRetry)
 		return
-	}
-	if from != "" {
-		r.logf("queue: %s#%d lane %s has no room; fallback_from %s", iss.Repo, iss.Issue.Number, from, from)
-		r.noteFallback(iss, from)
 	}
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
 	startedAt := r.env.now()

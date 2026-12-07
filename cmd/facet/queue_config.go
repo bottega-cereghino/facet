@@ -57,8 +57,8 @@ type queueConfig struct {
 	Fix *queueFix
 	// Decisions is the JSONL file where dispatch decisions are appended.
 	Decisions string
-	// Lanes is nil when the config has no lanes block. A lane: label is
-	// then always its own agent, as before.
+	// Lanes is nil when the config has no lanes block. Every lane is open
+	// then.
 	Lanes *queueLanes
 	// Serialize is nil when the config has no serialize block. Landing then
 	// does not serialize on shared files.
