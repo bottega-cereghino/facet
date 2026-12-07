@@ -479,6 +479,7 @@ func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, erro
 			return nil, err
 		}
 		r.state = st
+		r.stalls = st.Stalls
 		now := env.now()
 		for k, at := range st.Done {
 			if !now.Before(at.Add(startedKeep)) {
