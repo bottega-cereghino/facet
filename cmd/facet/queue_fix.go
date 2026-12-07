@@ -207,6 +207,10 @@ func (r *queueRunner) canAct(iss queuedIssue) (bool, time.Time) {
 	if rec == nil {
 		return true, time.Time{}
 	}
+	if rec.Blocked && !rec.Cleared {
+		// Listed to see whether its checks turned green (clearBlockedFix).
+		return true, time.Time{}
+	}
 	settled := rec.Last.Add(r.cfg.Wait)
 	if rec.Blocked || now.Before(settled) {
 		return false, time.Time{}
@@ -248,12 +252,35 @@ func (r *queueRunner) judgeQueuePR(ctx context.Context, iss queuedIssue, pr ghx.
 		settling = got.at.Before(rec.Last.Add(r.cfg.Wait))
 	}
 	r.mu.Unlock()
+	if blocked && verdict == prGreen && r.landBlockReason(iss.Repo, pr) == "" && r.clearBlockedFix(iss, pr) {
+		// The checks turned green after the block: the record starts again,
+		// once. The next round judges the pull request without it.
+		return nil
+	}
 	// Blocked stays blocked: the issue is a person's now.
 	if !blocked && r.draftUnqueued(iss, pr, verdict) {
 		return nil
 	}
 	if blocked || verdict == prPending || settling {
 		return nil
+	}
+	if verdict == prNeedsFix {
+		if why := outsideCause(pr); why != "" {
+			// A job that timed out or never got a runner says nothing about
+			// the diff: a fix run would spend a try on it. Name the check
+			// once and wait for a re-run.
+			r.noteOnce(k+" outside "+pr.HeadRefOid, why, func() {
+				r.logf("queue: %s PR #%d: %s; not a fix try, waiting for a re-run", k, pr.Number, why)
+			})
+			return nil
+		}
+		if strings.HasPrefix(reason, "conflicts with ") && r.env.updateBranch != nil && r.mayRetry(r.updateHolds, landKey(iss.Repo, pr.Number), pr.HeadRefOid) {
+			// A plain merge of the base first, with no model run. Only a
+			// conflict the merge cannot resolve goes on to a fix run.
+			if r.touchStop(iss) != "" || !r.updatePR(iss, pr) {
+				return nil
+			}
+		}
 	}
 	if verdict == prGreen {
 		if why := r.landBlockReason(iss.Repo, pr); why != "" {
@@ -310,6 +337,45 @@ func (r *queueRunner) judgeQueuePR(ctx context.Context, iss queuedIssue, pr ghx.
 		return nil
 	}
 	return &fixJob{iss: iss, pr: pr, reason: reason, try: runs + 1}
+}
+
+// outsideCause names the checks of a red pull request that failed for a
+// reason outside it: a job cancelled at its timeout, or one that never got a
+// runner. It is "" when any red check may be the pull request's own.
+func outsideCause(pr ghx.OpenPR) string {
+	var names []string
+	for _, c := range latestChecks(pr.Checks) {
+		res := strings.ToUpper(checkResult(c))
+		if !isRed(res) {
+			continue
+		}
+		if res != "TIMED_OUT" && res != "STARTUP_FAILURE" {
+			return ""
+		}
+		names = append(names, fmt.Sprintf("%s is %s", checkName(c), res))
+	}
+	return strings.Join(names, ", ")
+}
+
+// clearBlockedFix drops the fix record of a blocked pull request whose
+// checks are green, once: Cleared stays on the new record, so a pull
+// request that blocks again stays blocked. It reports whether it cleared.
+func (r *queueRunner) clearBlockedFix(iss queuedIssue, pr ghx.OpenPR) bool {
+	if r.dry {
+		return false
+	}
+	k := iss.key()
+	r.mu.Lock()
+	rec := r.state.Fixes[k]
+	if rec == nil || !rec.Blocked || rec.Cleared {
+		r.mu.Unlock()
+		return false
+	}
+	r.state.Fixes[k] = &fixRecord{PR: pr.Number, Cleared: true}
+	r.mu.Unlock()
+	r.saveState()
+	r.logf("queue: %s PR #%d: green again after the block; fix record cleared", k, pr.Number)
+	return true
 }
 
 // blockUnreadable stops the retries of a green pull request whose diff has a
