@@ -267,3 +267,21 @@ func TestReapForceRefusesWorkThatLandsDuringThePrompt(t *testing.T) {
 		})
 	}
 }
+
+// A declined named reap says how to run it unattended (facet#640).
+func TestReapAbortNamesYesForScripts(t *testing.T) {
+	_, free, _ := reapableRoot(t)
+	out, err := runReapCmd(t, filepath.Base(free))
+	if err != nil {
+		t.Fatalf("reap: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "aborted.") || !strings.Contains(out, "--yes") {
+		t.Errorf("the abort should name --yes:\n%s", out)
+	}
+	if !exists(t, free) {
+		t.Fatal("an aborted reap removed the workspace")
+	}
+	if out, err = runReapCmd(t, filepath.Base(free), "--yes"); err != nil || exists(t, free) {
+		t.Fatalf("--yes should reap a named workspace that holds nothing: %v\n%s", err, out)
+	}
+}

@@ -230,7 +230,8 @@ func newReapCmd() *cobra.Command {
 					}
 				}
 				if !reapConfirm(fmt.Sprintf("Delete %s?", st.Dir)) {
-					fmt.Println("aborted.")
+					fmt.Println("aborted. Nothing was removed.")
+					fmt.Println("fix: from a script with nobody to answer, pass --yes (it skips this prompt for a workspace that holds nothing; a held one is still refused)")
 					return nil
 				}
 				// The path first: the fingerprint reads through it.
