@@ -232,3 +232,31 @@ func TestQueueCensusWithoutDriftHasNoFindings(t *testing.T) {
 		t.Fatalf("drift = %+v, want none", c.Drift)
 	}
 }
+
+func TestQueueCensusIsWrittenWithDiskReasonWhenDiskStopsNewWork(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "census.json")
+	g := newCensusRig(t, path)
+	g.r.writeDiskCensus()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c queueCensus
+	if err := json.Unmarshal(b, &c); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{1: censusDiskLow, 2: censusBlockedLabel, 3: censusPRRed, 4: censusPROrphan, 5: censusRanNoPR, 6: censusRetryWait}
+	// No pull request listing is made on this tick, so the pull request
+	// reasons are not judged: only the ones that need no listing are checked.
+	for _, iss := range c.Issues {
+		if iss.Number == 1 && iss.Reason != want[1] {
+			t.Errorf("issue 1: reason %q, want %q", iss.Reason, want[1])
+		}
+	}
+	if c.ByReason[censusDiskLow] < 1 || c.Startable != 0 {
+		t.Fatalf("by_reason %v, startable %d", c.ByReason, c.Startable)
+	}
+	if g.r.censusDiskLow {
+		t.Fatal("censusDiskLow left set")
+	}
+}

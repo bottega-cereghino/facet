@@ -28,6 +28,7 @@ const (
 	censusGateWait      = "gate_wait"
 	censusRetryWait     = "retry_wait"
 	censusCapped        = "capped"
+	censusDiskLow       = "disk_low"
 	censusLogEvery      = time.Hour
 	censusDefaultBlock  = "blocked"
 	censusFileLogSuffix = "l"
@@ -123,6 +124,9 @@ func (r *queueRunner) censusReason(iss queuedIssue, now time.Time, skipped map[s
 	}
 	if skipped[k] {
 		return censusCapped
+	}
+	if r.censusDiskLow {
+		return censusDiskLow
 	}
 	return censusStartable
 }
@@ -312,4 +316,33 @@ func appendJSONLine(path string, v any) error {
 		return fmt.Errorf("append %s: %w", path, err)
 	}
 	return nil
+}
+
+// writeDiskCensus writes the census on a tick the disk floor ends before
+// the pick: an issue that would start gets the reason disk_low. It lists
+// issues, as the pick would, and lists no pull requests. A failed listing
+// leaves the census as it was.
+func (r *queueRunner) writeDiskCensus() {
+	if r.dry || r.cfg.Census == "" {
+		return
+	}
+	issues, err := r.collect()
+	if err != nil {
+		r.logf("queue: census: %s", firstErrorLine(err.Error()))
+		return
+	}
+	projects, err := r.projectOrder()
+	if err != nil {
+		r.logf("queue: census: %s", firstErrorLine(err.Error()))
+		return
+	}
+	r.mu.Lock()
+	r.censusDiskLow = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.censusDiskLow = false
+		r.mu.Unlock()
+	}()
+	r.writeCensus(orderQueued(issues, projects), map[string]bool{}, projects)
 }
