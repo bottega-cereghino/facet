@@ -208,7 +208,7 @@ func (r *queueRunner) capApplies(ctx context.Context, repo string) (bool, error)
 	}
 	r.mu.Unlock()
 
-	err := r.runCmd(ctx, "", expandArgv(c.Passes, map[string]string{"repo": repo}), nil)
+	err := r.runBounded(ctx, expandArgv(c.Passes, map[string]string{"repo": repo}))
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
