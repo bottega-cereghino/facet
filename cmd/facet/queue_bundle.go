@@ -75,7 +75,7 @@ func runLimit(cfg queueConfig, primary queuedIssue, rooms map[string]string) int
 	if cfg.staysAlone(primary.Issue.LabelNames()) {
 		return 1
 	}
-	a, _, err := cfg.resolveAgent(primary.Issue.LabelNames(), rooms)
+	a, err := cfg.resolveAgent(primary.Issue.LabelNames(), rooms)
 	if err != nil || a.Bundle < 2 {
 		return 1
 	}
@@ -86,7 +86,7 @@ func runLimit(cfg queueConfig, primary queuedIssue, rooms map[string]string) int
 // ok is false when the effort labels disagree or there is no agent:
 // that issue is started on its own, and the start reports the refusal.
 func bundleKey(cfg queueConfig, iss queuedIssue, rooms map[string]string) (string, string, bool) {
-	a, _, err := cfg.resolveAgent(iss.Issue.LabelNames(), rooms)
+	a, err := cfg.resolveAgent(iss.Issue.LabelNames(), rooms)
 	if err != nil {
 		return "", "", false
 	}
@@ -105,11 +105,11 @@ func joinsBundle(cfg queueConfig, primary, iss queuedIssue, who, effort string, 
 	return ok && gotWho == who && strings.EqualFold(gotEffort, effort)
 }
 
-func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[string]string, marker string) ([]string, string, string, string, error) {
+func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[string]string, marker string) ([]string, string, string, error) {
 	iss := run[0]
-	a, from, err := r.cfg.resolveAgent(iss.Issue.LabelNames(), rooms)
+	a, err := r.cfg.resolveAgent(iss.Issue.LabelNames(), rooms)
 	if err != nil {
-		return nil, "", "", "", err
+		return nil, "", "", err
 	}
 	vars := queueVars(r.cfg, run, ws, effort)
 	// prompt is expanded first, then dropped in as a single value, so a title
@@ -119,13 +119,12 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 	}
 	prompt := expand(promptWithMarker(r.cfg.Prompt+r.cfg.Manual.PromptNote(iss.Repo), marker), vars)
 	vars["prompt"] = prompt
-	vars["fallback_from"] = from
 	out := make([]string, len(a.Command))
 	for i, arg := range a.Command {
 		out[i] = expand(arg, vars)
 	}
 	who := a.name()
-	return out, who, from, commandSummary(a.Command, out), nil
+	return out, who, commandSummary(a.Command, out), nil
 }
 
 // queueVars is the placeholders one run substitutes. {prompt} is added by
@@ -135,18 +134,17 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 func queueVars(cfg queueConfig, run []queuedIssue, ws, effort string) map[string]string {
 	iss := run[0]
 	return map[string]string{
-		"repo":          iss.Repo,
-		"number":        strconv.Itoa(iss.Issue.Number),
-		"title":         iss.Issue.Title,
-		"workspace":     ws,
-		"label":         cfg.Label,
-		"url":           iss.Issue.URL,
-		"effort":        effort,
-		"issues":        issuesText(run),
-		"bundle":        strconv.Itoa(len(run)),
-		"labels":        strings.Join(iss.Issue.LabelNames(), ","),
-		"fallback_from": "",
-		"marker":        "",
+		"repo":      iss.Repo,
+		"number":    strconv.Itoa(iss.Issue.Number),
+		"title":     iss.Issue.Title,
+		"workspace": ws,
+		"label":     cfg.Label,
+		"url":       iss.Issue.URL,
+		"effort":    effort,
+		"issues":    issuesText(run),
+		"bundle":    strconv.Itoa(len(run)),
+		"labels":    strings.Join(iss.Issue.LabelNames(), ","),
+		"marker":    "",
 	}
 }
 

@@ -43,8 +43,7 @@
     ]
   },
   "lanes": {
-    "command": ["lanes", "--json"],
-    "log": "runs.jsonl"
+    "command": ["lanes", "--json"]
   },
   "serialize": {
     "paths": ["**/*baseline*", "**/config.json", "**/*.lock", "package-lock.json", "go.sum"]

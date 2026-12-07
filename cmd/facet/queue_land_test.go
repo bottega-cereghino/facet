@@ -448,8 +448,12 @@ func TestLandableChecks(t *testing.T) {
 	if ok, _ := landableChecks(skipped, nil, false); !ok {
 		t.Fatal("an unreadable skipped check should pass")
 	}
-	if ok, why := landableChecks(skipped, []string{"ci"}, true); ok || why != "ci is SKIPPED" {
+	if ok, why := landableChecks(skipped, []string{"ci"}, true); !ok {
 		t.Fatalf("required skipped = %v %q", ok, why)
+	}
+	neutralReq := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "NEUTRAL")}}
+	if ok, why := landableChecks(neutralReq, []string{"ci"}, true); ok || why != "ci is NEUTRAL" {
+		t.Fatalf("required neutral = %v %q", ok, why)
 	}
 	missing := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "SUCCESS")}}
 	if ok, why := landableChecks(missing, []string{"ci", "lint"}, true); ok || why != "lint is missing" {
@@ -724,7 +728,7 @@ func TestQueueListsARepositoryOnlyWhenItsIssuesCanAct(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Started["acme/other#2"] = startedIssue{Repo: "acme/other", Number: 2, At: time.Now().Add(-48 * time.Hour)}
-	st.Fixes["acme/other#2"] = &fixRecord{PR: 12, Runs: 2, Blocked: true}
+	st.Fixes["acme/other#2"] = &fixRecord{PR: 12, Runs: 2, Blocked: true, Cleared: true}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
@@ -814,7 +818,7 @@ func TestQueueKeepsABlockedIssueBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true}
+	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true, Cleared: true}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
@@ -1243,5 +1247,54 @@ func TestQueueLandsAFixOfMainWhileBaseIsRed(t *testing.T) {
 	s.stop(t)
 	if got := land.list(); len(got) != 1 || !strings.HasPrefix(got[0], "merge acme/widgets#11") {
 		t.Fatalf("calls = %q", got)
+	}
+}
+
+func TestQueueClearsABlockedFixRecordOnceWhenGreen(t *testing.T) {
+	cfg := fixQueue(t, filepath.Join(t.TempDir(), "log"))
+	seedState(t, cfg.State, []int{1}, nil)
+	st, err := loadQueueState(cfg.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Fixes["acme/widgets#1"] = &fixRecord{PR: 11, Runs: 2, Last: time.Now().Add(-time.Hour), Blocked: true}
+	if err := st.save(cfg.State); err != nil {
+		t.Fatal(err)
+	}
+	s := startQueue(t, cfg, queueEnv{list: noIssues, prs: staticPRs(greenPR(11, "feature/1-bell"))})
+	waitFor(t, "the record cleared", func() bool {
+		got, err := loadQueueState(cfg.State)
+		rec := got.Fixes["acme/widgets#1"]
+		return err == nil && rec != nil && rec.Cleared && !rec.Blocked && rec.Runs == 0
+	})
+	s.stop(t)
+}
+
+func TestQueueSpendsNoTryOnATimedOutCheck(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cfg := fixQueue(t, log)
+	seedState(t, cfg.State, []int{1}, nil)
+	pr := redPR(11, "feature/1-bell")
+	pr.Checks[0].Name = "tests"
+	pr.Checks[0].Conclusion = "TIMED_OUT"
+	s := startQueue(t, cfg, queueEnv{list: noIssues, prs: staticPRs(pr)})
+	waitFor(t, "the notice", func() bool { return strings.Contains(s.buf.String(), "tests is TIMED_OUT; not a fix try") })
+	s.stop(t)
+	if got := readLines(t, log); len(got) != 0 {
+		t.Fatalf("runs %q, want none", got)
+	}
+}
+
+func TestQueueMergesTheBaseBeforeFixingAConflict(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	cfg := fixQueue(t, log)
+	seedState(t, cfg.State, []int{1}, nil)
+	land := &landCalls{}
+	s := startQueue(t, cfg, land.env(queueEnv{list: noIssues, prs: staticPRs(conflictingPR(11, "feature/1-bell"))}))
+	waitFor(t, "the update", func() bool { return len(land.list()) >= 1 })
+	time.Sleep(200 * time.Millisecond)
+	s.stop(t)
+	if got := readLines(t, log); len(got) != 0 {
+		t.Fatalf("runs %q, want no fix run after a clean update", got)
 	}
 }
