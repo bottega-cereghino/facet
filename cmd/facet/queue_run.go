@@ -65,6 +65,10 @@ type queueEnv struct {
 	// fallback: a non-success conclusion other than neutral or skipped
 	// is not green.
 	requiredChecks func(repo, branch string) (names []string, known bool, err error)
+	// baseRuns lists the recent workflow runs on a base branch. The queue
+	// lands nothing in a repository while the branch is red. Nil skips
+	// that check.
+	baseRuns func(repo, branch string) ([]ghx.BranchRun, error)
 	// viewer is the login of the account the queue runs as. A pull request
 	// is the queue's only when that account opened it. Nil means the
 	// account cannot be read, and no pull request is the queue's.
@@ -119,6 +123,7 @@ func realQueueEnv() queueEnv {
 		disableAutoMerge: ghx.CLI{}.DisableAutoMerge,
 		compareFiles:     ghx.CLI{}.CompareFiles,
 		requiredChecks:   ghx.CLI{}.RequiredChecks,
+		baseRuns:         ghx.CLI{}.BranchRuns,
 		viewer:           ghx.CLI{}.Viewer,
 		issue:            func(repo string, number int) (*ghx.Issue, error) { return gh.ViewIssue(repo, number) },
 		spawn:            prepareWorkspace,
@@ -337,6 +342,8 @@ type queueRunner struct {
 	// A ruleset does not change between ticks, and reading it every tick
 	// would spend the shared GitHub limit.
 	rules map[string]checkRules
+	// baseHolds caches the red reason of a base branch for baseRunTTL.
+	baseHolds map[string]cachedBaseHold
 	// dry is set by --dry-run: no label is added and no state is written.
 	dry bool
 	// capSeen and capPass are this round's passes results, one per
@@ -423,6 +430,7 @@ func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, erro
 		stalls:          map[string]*stallWatch{},
 		mergeMethods:    map[string]cachedMergeMethod{},
 		rules:           map[string]checkRules{},
+		baseHolds:       map[string]cachedBaseHold{},
 		active:          map[string]heartbeatRun{},
 		listFailSince:   map[string]time.Time{},
 		dry:             dry,
