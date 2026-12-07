@@ -431,6 +431,9 @@ type queueRunner struct {
 	// censusLogged is when the last census.jsonl row was written, guarded
 	// by mu.
 	censusLogged time.Time
+	// censusDiskLow is set while the census is written on a tick the disk
+	// floor stopped, so a startable issue is given the disk as its reason.
+	censusDiskLow bool
 }
 
 // newQueueRunner builds a runner and reads the state file when the config
@@ -560,6 +563,7 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		return r.tryFix(ctx, job)
 	}
 	if disk.block {
+		r.writeDiskCensus()
 		r.writeHeartbeat()
 		r.pause(ctx)
 		return false, nil
