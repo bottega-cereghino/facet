@@ -44,6 +44,10 @@ type queueState struct {
 	// Failed records issues the queue blocked after repeated agent or spawn
 	// failures, cleared when the issue is started again.
 	Failed map[string]bool `json:"failed,omitempty"`
+	// Stalls is the stall clock of each queue pull request that is not
+	// landing, keyed by repo#pr, so a restart neither starts the 2 hour
+	// clock again nor posts the notice a second time.
+	Stalls map[string]*stallRecord `json:"stalls,omitempty"`
 }
 
 // noPRRecord is one issue's count of exits without a pull request. Blocked
@@ -115,6 +119,7 @@ func newQueueState() *queueState {
 		ActiveAt: map[string]time.Time{},
 		NoPR:     map[string]*noPRRecord{},
 		Failed:   map[string]bool{},
+		Stalls:   map[string]*stallRecord{},
 	}
 }
 
@@ -159,6 +164,9 @@ func loadQueueState(path string) (*queueState, error) {
 	}
 	if st.Failed == nil {
 		st.Failed = map[string]bool{}
+	}
+	if st.Stalls == nil {
+		st.Stalls = map[string]*stallRecord{}
 	}
 	return st, nil
 }

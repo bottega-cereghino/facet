@@ -141,16 +141,21 @@ const stallAfter = 2 * time.Hour
 const decisionStalled = "stalled"
 
 // stallWatch is the clock of one queue pull request. A new head or a new
-// reason starts it again. It is kept in memory: a restart of the queue
-// starts every clock again.
-type stallWatch struct {
-	issue    string
-	repo     string
-	number   int
-	sig      string
-	reason   string
-	since    time.Time
-	reported bool
+// reason starts it again. It is kept in the state file (queueState.Stalls),
+// so a restart of the queue keeps every clock and reports a head and reason
+// once.
+type stallWatch = stallRecord
+
+// stallRecord is the stored form of a stallWatch. Sig is the head and the
+// reason the clock runs for.
+type stallRecord struct {
+	Issue    string    `json:"issue"`
+	Repo     string    `json:"repo"`
+	Number   int       `json:"number"`
+	Sig      string    `json:"sig"`
+	Reason   string    `json:"reason"`
+	Since    time.Time `json:"since"`
+	Reported bool      `json:"reported,omitempty"`
 }
 
 // stalledPR is a reported stall, as the heartbeat and `facet queue status`
@@ -216,23 +221,30 @@ func (r *queueRunner) watchStall(ctx context.Context, iss queuedIssue, pr ghx.Op
 	key := landKey(iss.Repo, pr.Number)
 	if reason == "" {
 		r.mu.Lock()
+		_, had := r.stalls[key]
 		delete(r.stalls, key)
 		r.mu.Unlock()
+		if had {
+			r.saveState()
+		}
 		return
 	}
 	sig := pr.HeadRefOid + "\n" + reason
 	now := r.env.now()
 	r.mu.Lock()
 	w := r.stalls[key]
-	if w == nil || w.sig != sig {
-		w = &stallWatch{issue: iss.key(), repo: iss.Repo, number: pr.Number, sig: sig, reason: reason, since: now}
+	if w == nil || w.Sig != sig {
+		w = &stallWatch{Issue: iss.key(), Repo: iss.Repo, Number: pr.Number, Sig: sig, Reason: reason, Since: now}
 		r.stalls[key] = w
+		r.mu.Unlock()
+		r.saveState()
+		r.mu.Lock()
 	}
-	if w.reported || now.Sub(w.since) < stallAfter {
+	if w.Reported || now.Sub(w.Since) < stallAfter {
 		r.mu.Unlock()
 		return
 	}
-	since := w.since
+	since := w.Since
 	r.mu.Unlock()
 	if why := r.touchStop(iss); why != "" {
 		reason = why
@@ -243,11 +255,12 @@ func (r *queueRunner) watchStall(ctx context.Context, iss queuedIssue, pr ghx.Op
 		return
 	}
 	r.mu.Lock()
-	if w := r.stalls[key]; w != nil && w.sig == sig {
-		w.reported = true
-		w.reason = reason
+	if w := r.stalls[key]; w != nil && w.Sig == sig {
+		w.Reported = true
+		w.Reason = reason
 	}
 	r.mu.Unlock()
+	r.saveState()
 	r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), "land", decisionStalled, fmt.Sprintf("PR #%d unlanded for %s: %s", pr.Number, age, reason))
 	r.logf("queue: %s PR #%d has not landed for %s: %s", iss.key(), pr.Number, age, reason)
 	r.writeHeartbeat()
@@ -264,11 +277,16 @@ func (r *queueRunner) watchStall(ctx context.Context, iss queuedIssue, pr ghx.Op
 // closed or no longer the queue's.
 func (r *queueRunner) clearStalls(k string) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	had := false
 	for key, w := range r.stalls {
-		if w.issue == k {
+		if w.Issue == k {
 			delete(r.stalls, key)
+			had = true
 		}
+	}
+	r.mu.Unlock()
+	if had {
+		r.saveState()
 	}
 }
 
@@ -277,8 +295,8 @@ func (r *queueRunner) clearStalls(k string) {
 func (r *queueRunner) stalledListLocked() []stalledPR {
 	out := make([]stalledPR, 0, len(r.stalls))
 	for _, w := range r.stalls {
-		if w.reported {
-			out = append(out, stalledPR{Repo: w.repo, Number: w.number, Reason: w.reason, Since: w.since.UTC()})
+		if w.Reported {
+			out = append(out, stalledPR{Repo: w.Repo, Number: w.Number, Reason: w.Reason, Since: w.Since.UTC()})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
