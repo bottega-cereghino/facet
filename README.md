@@ -1002,6 +1002,15 @@ issue that cannot be read. Removing the label or adding the block label
 stops the queue; putting the label back, or removing the block label,
 lets it act again on a pull request it has not given up on.
 
+The two stops differ for a green pull request. A missing queue label stops
+new runs and fix runs, but not a landing: a green pull request still
+updates and merges, so removing the label never orphans one. Only a closed
+or blocked issue, a hold, or an issue that cannot be read stops a landing.
+When an issue loses the label while its pull request is open and not green,
+the queue turns the pull request into a draft and comments once. This is a
+change: a lead who removed the label to stop a merge now gets a draft
+instead, and stops a merge with the block label or a hold.
+
 Only repositories still in `repos` are
 looked at. A state file that cannot be read is a refusal, with the fix
 printed.
