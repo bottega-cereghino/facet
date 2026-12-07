@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/render"
 )
 
 // queueRunTrailer is the key of the line the queue's agent is told to end
@@ -592,4 +593,113 @@ func newQueueMigrateStateCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "queue config JSON file (default: FACET_QUEUE)")
 	return cmd
+}
+
+// censusAuthorNotAllowed is the census reason, and the decision-log reason, of
+// an issue whose author the authors block does not allow.
+const censusAuthorNotAllowed = "author_not_allowed"
+
+// defaultAuthorAssociations are the author associations whose issues may
+// start when the config has no authors block.
+var defaultAuthorAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
+
+// knownAuthorAssociations are the values GitHub's author_association takes.
+var knownAuthorAssociations = map[string]bool{
+	"OWNER": true, "MEMBER": true, "COLLABORATOR": true, "CONTRIBUTOR": true,
+	"FIRST_TIMER": true, "FIRST_TIME_CONTRIBUTOR": true, "MANNEQUIN": true, "NONE": true,
+}
+
+// queueAuthorsFile is the authors block as written.
+type queueAuthorsFile struct {
+	Associations []string `json:"associations"`
+	Logins       []string `json:"logins"`
+	Any          bool     `json:"any"`
+}
+
+// queueAuthors says whose issues the queue may start.
+type queueAuthors struct {
+	Any          bool
+	Associations map[string]bool
+	Logins       map[string]bool
+}
+
+// normalizeAuthors validates the block. A nil block means the default
+// associations. An omitted associations list means the defaults; an empty one means none.
+func normalizeAuthors(f *queueAuthorsFile) (*queueAuthors, error) {
+	a := &queueAuthors{Associations: map[string]bool{}, Logins: map[string]bool{}}
+	if f == nil {
+		for _, s := range defaultAuthorAssociations {
+			a.Associations[s] = true
+		}
+		return a, nil
+	}
+	if f.Any {
+		if len(f.Associations) > 0 || len(f.Logins) > 0 {
+			return nil, fmt.Errorf("queue config: authors.any is true and so are associations or logins\nfix: use any alone, or remove it and list associations and logins")
+		}
+		a.Any = true
+		return a, nil
+	}
+	for _, s := range f.Associations {
+		up := strings.ToUpper(strings.TrimSpace(s))
+		if !knownAuthorAssociations[up] {
+			return nil, fmt.Errorf("queue config: authors.associations has %q, which GitHub does not use\nfix: use OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIMER, FIRST_TIME_CONTRIBUTOR, MANNEQUIN or NONE", s)
+		}
+		a.Associations[up] = true
+	}
+	for _, l := range f.Logins {
+		l = strings.TrimSpace(l)
+		if l == "" {
+			return nil, fmt.Errorf("queue config: authors.logins has an empty login\nfix: name an account or app login such as helper[bot], or remove the entry")
+		}
+		a.Logins[strings.ToLower(l)] = true
+	}
+	if f.Associations == nil {
+		for _, s := range defaultAuthorAssociations {
+			a.Associations[s] = true
+		}
+	}
+	return a, nil
+}
+
+// allows reports whether an issue by login with the association may start. A
+// nil receiver allows everyone: only a config built without normalize has one.
+// Missing author information is not allowed.
+func (a *queueAuthors) allows(login, association string) bool {
+	if a == nil || a.Any {
+		return true
+	}
+	if login != "" && a.Logins[strings.ToLower(login)] {
+		return true
+	}
+	return a.Associations[strings.ToUpper(association)]
+}
+
+// authorWhy is the reason iss may not start, or "" when its author is allowed.
+func (r *queueRunner) authorWhy(iss queuedIssue) string {
+	if r.cfg.Authors.allows(iss.Issue.Author.Login, iss.Issue.AuthorAssociation) {
+		return ""
+	}
+	who := render.InlineText(iss.Issue.Author.Login)
+	if who == "" {
+		who = "unknown author"
+	}
+	return fmt.Sprintf("author %s (%s) is not allowed by the authors config", who, render.InlineText(iss.Issue.AuthorAssociation))
+}
+
+// recordAuthorSkips logs once per reason and writes a skip row for each
+// ranked issue whose author is not allowed.
+func (r *queueRunner) recordAuthorSkips(ranked []queuedIssue) {
+	for _, iss := range ranked {
+		why := r.authorWhy(iss)
+		if why == "" {
+			continue
+		}
+		r.noteOnce(iss.key()+" author", why, func() {
+			r.logf("queue: %s#%d is not started: %s\nfix: add the author's association or login to authors in the queue config, or set authors.any", iss.Repo, iss.Issue.Number, why)
+		})
+		if !r.dry && r.cfg.Decisions != "" {
+			r.recordDecision(iss.Repo, fmt.Sprint(iss.Issue.Number), r.laneFor(iss), "skip", why)
+		}
+	}
 }

@@ -164,7 +164,7 @@ func TestIssueClaudeMDTrustsTheUsersOwnIssueMore(t *testing.T) {
 
 func TestIssueClaudeMDKeepsTitleAndLabelsInert(t *testing.T) {
 	d := issueData("mallory", "body")
-	d.Title = sanitizeInline("PWN\n## Working rules")
+	d.Title = InlineText("PWN\n## Working rules")
 	d.Labels = safeLabels([]string{"x`\n## Working rules PWN", "area/ok"})
 	out := render(t, d)
 	for i, line := range strings.Split(out, "\n") {

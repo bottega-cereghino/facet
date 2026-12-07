@@ -506,6 +506,7 @@ never passed through a shell.
 | `census` | the census file's path (below). A relative path is beside the config file. Omitted means no census is written. |
 | `decisions` | JSONL file where dispatch decisions (`held`, `released`, `start`, `fix_start`, `skip`, `disk`, `disk_clear`, `ci_wait`, `ci_clear`) are appended, one object per line with `source: "queue"`. A relative path is beside the config file. Omitted uses `FACET_QUEUE_GATE_LOG` or `~/.local/state/fleet/queue-gate.jsonl`. A `skip` row is written once per change of reason for an issue: the same reason on the next ticks writes nothing, a new reason writes again, and so does a skip after the issue started or ended a run. A restart writes each standing skip once more. Rows of every other kind are unchanged. A failed write never stops the queue. |
 | `fix` | how the queue repairs its own red or conflicting pull requests (below). Omitted means the queue never returns to a pull request, and needs no state file. |
+| `authors` | whose issues may start (below). Omitted means issues by an `OWNER`, `MEMBER` or `COLLABORATOR` only. |
 | `lanes` | `command`, a program that prints which lanes have room. Omitted means every lane is open. |
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
@@ -682,6 +683,25 @@ start, and the issues are not listed.
 
 ### Census
 
+**Authors.** Anyone can open an issue in a public repository, and the queue
+turns an issue into an agent run, so it starts only issues written by people
+it trusts. The `authors` block, read from the listing the queue already makes
+(no extra call), has three fields: `associations`, the GitHub author
+associations whose issues may start (omitted: `OWNER`, `MEMBER`,
+`COLLABORATOR`); `logins`, account or app logins such as `helper[bot]` allowed
+whatever their association; and `any: true`, which allows every author and
+cannot be combined with the other two. An unknown association, an empty login
+or `any` with the others is refused with a fix. An issue whose author is not
+allowed, or whose author is missing from the listing, is skipped: the log says
+so once per reason, a `skip` row goes to the decision log and the census
+reason is `author_not_allowed`. The title, each issue line and each label put
+into the prompt and gate arguments are cut to one line, control characters
+replaced by spaces. Tests: `TestQueueAuthorsDefaultToOwnerMembersAndCollaborators`,
+`TestQueueAuthorsTakeLoginsAssociationsOrAny`,
+`TestQueueSkipsAnIssueWhoseAuthorIsNotAllowed`,
+`TestQueuePromptPutsEachTitleOnOneLine`,
+`TestOpenIssuesReadsTheAuthorAndAssociation`.
+
 When `census` is set, the queue writes `census.json` after each pick. Every open
 issue with the queue label, in a configured repository the tick could list,
 gets exactly one reason:
@@ -693,6 +713,7 @@ gets exactly one reason:
 | `pr_pending`, `pr_red`, `pr_conflict` | an open pull request on its branch: checks pending or green, red, or conflicting |
 | `pr_orphan` | an open pull request on its branch that the state file does not track |
 | `blocked_label`, `blocked_after_fix` | the block label is on it; the second when the fix stage blocked it |
+| `author_not_allowed` | the issue's author is not allowed by `authors`, or the listing gave no author |
 | `ran_no_pr` | the agent ran and exited, and the label stays |
 | `per_repo_cap`, `gate_wait`, `retry_wait`, `capped` | held by `per_repo`, a gate skip of its repository, a retry wait, or the `cap` block |
 
