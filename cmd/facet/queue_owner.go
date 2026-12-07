@@ -141,11 +141,32 @@ func (r *queueRunner) viewerLogin() (string, error) {
 }
 
 // touchStop is why the queue must leave iss's pull request alone now, or
-// "" when it may fix, update or merge it. The issue is read again, once per
+// "" when it may fix or start work on it. The issue is read again, once per
 // round, right before such an act: one closed, without the queue label, or
 // carrying the block label is a person's call now. An issue that cannot be
 // read is not touched either.
 func (r *queueRunner) touchStop(iss queuedIssue) string {
+	return r.noteTouch(iss, r.roundStop(iss))
+}
+
+// landStop is touchStop for a landing: a missing queue label does not stop
+// it, because removing the label pauses new and fix runs and must not
+// orphan a green pull request. A closed or blocked issue, or one that
+// cannot be read, still does.
+func (r *queueRunner) landStop(iss queuedIssue) string {
+	why := r.roundStop(iss)
+	if why == r.noLabelWhy() {
+		why = ""
+	}
+	return r.noteTouch(iss, why)
+}
+
+func (r *queueRunner) noLabelWhy() string {
+	return "the issue no longer carries the " + r.cfg.Label + " label"
+}
+
+// roundStop is the reading of the issue for this round, kept per issue.
+func (r *queueRunner) roundStop(iss queuedIssue) string {
 	k := iss.key()
 	r.mu.Lock()
 	why, ok := r.issueRound[k]
@@ -157,6 +178,11 @@ func (r *queueRunner) touchStop(iss queuedIssue) string {
 	r.mu.Lock()
 	r.issueRound[k] = why
 	r.mu.Unlock()
+	return why
+}
+
+func (r *queueRunner) noteTouch(iss queuedIssue, why string) string {
+	k := iss.key()
 	if why != "" {
 		r.noteOnce(k+" touch", why, func() {
 			r.logf("queue: %s: %s; leaving its pull request alone", k, why)
@@ -185,7 +211,7 @@ func (r *queueRunner) readTouchStop(iss queuedIssue) string {
 	}
 	labels := got.LabelNames()
 	if !hasLabelFold(labels, r.cfg.Label) {
-		return "the issue no longer carries the " + r.cfg.Label + " label"
+		return r.noLabelWhy()
 	}
 	if r.cfg.Fix != nil && hasLabelFold(labels, r.cfg.Fix.BlockLabel) {
 		return "the issue is labelled " + r.cfg.Fix.BlockLabel
@@ -333,4 +359,50 @@ func (r *queueRunner) ignoredListLocked() []ignoredPR {
 		return nil
 	}
 	return out
+}
+
+// draftUnqueued turns a queue pull request into a draft, with one comment,
+// when its issue lost the queue label and the pull request is open and not
+// green. A missing label stops new and fix runs; a draft says so on the pull
+// request itself, where the person who removed the label will look. A green
+// one is left to land (landStop). It reports whether it acted.
+func (r *queueRunner) draftUnqueued(iss queuedIssue, pr ghx.OpenPR, verdict prVerdict) bool {
+	if pr.IsDraft || verdict == prGreen || r.roundStop(iss) != r.noLabelWhy() {
+		return false
+	}
+	k := iss.key()
+	if r.dry {
+		r.logf("dry-run: would turn %s PR #%d into a draft: the issue lost the %s label", k, pr.Number, r.cfg.Label)
+		return false
+	}
+	if r.env.draft == nil {
+		return false
+	}
+	// The listing may be older than the draft just made: once per head.
+	acted := false
+	r.noteOnce(k+" draft", "head "+pr.HeadRefOid, func() { acted = r.makeDraft(iss, pr) })
+	return acted
+}
+
+func (r *queueRunner) makeDraft(iss queuedIssue, pr ghx.OpenPR) bool {
+	k := iss.key()
+	if err := r.env.draft(iss.Repo, pr.Number); err != nil {
+		r.mu.Lock()
+		delete(r.noted, k+" draft")
+		r.mu.Unlock()
+		r.logf("queue: %s PR #%d: turn it into a draft: %v; trying again next round", k, pr.Number, err)
+		return false
+	}
+	r.logf("queue: %s PR #%d: the issue lost the %s label and the pull request is not green; turned it into a draft", k, pr.Number, r.cfg.Label)
+	if r.env.comment == nil {
+		return true
+	}
+	body := fmt.Sprintf("The queue turned this pull request into a draft: issue #%d no longer carries the `%s` label and the checks are not green. "+
+		"A missing `%s` label stops new and fix runs, not a green landing. "+
+		"Put the label back and mark the pull request ready for review to have the queue pick it up again.",
+		iss.Issue.Number, r.cfg.Label, r.cfg.Label)
+	if err := r.env.comment(iss.Repo, pr.Number, body); err != nil {
+		r.logf("queue: %s PR #%d: comment the draft: %v", k, pr.Number, err)
+	}
+	return true
 }
