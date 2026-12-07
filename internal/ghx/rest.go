@@ -44,3 +44,32 @@ func parseRESTIssue(body []byte) (*Issue, error) {
 	iss.State = strings.ToUpper(iss.State)
 	return &iss, nil
 }
+
+// CanonicalRepo is the name GitHub knows repo by now, as "owner/name". A repo
+// that was transferred or renamed still answers at its old name, and the
+// answer carries the current one, so a caller can key its records by the
+// canonical name and not be orphaned by the next move.
+func (CLI) CanonicalRepo(repo string) (string, error) {
+	if _, _, err := splitRepo("CanonicalRepo", repo); err != nil {
+		return "", err
+	}
+	body, err := condGet("repos/" + repo)
+	if err != nil {
+		return "", err
+	}
+	return parseCanonicalRepo(body)
+}
+
+// parseCanonicalRepo reads full_name from a REST repository.
+func parseCanonicalRepo(body []byte) (string, error) {
+	var raw struct {
+		FullName string `json:"full_name"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return "", fmt.Errorf("parse repository: %w", err)
+	}
+	if raw.FullName == "" || strings.Count(raw.FullName, "/") != 1 {
+		return "", fmt.Errorf("parse repository: no owner/name in full_name %q", raw.FullName)
+	}
+	return raw.FullName, nil
+}
