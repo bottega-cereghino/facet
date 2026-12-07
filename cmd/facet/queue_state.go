@@ -102,6 +102,9 @@ type fixRecord struct {
 	Runs    int       `json:"runs"`
 	Last    time.Time `json:"last"`
 	Blocked bool      `json:"blocked,omitempty"`
+	// Cleared is set on a record started again after a block whose checks
+	// turned green. A record clears once.
+	Cleared bool `json:"cleared,omitempty"`
 	// Head is the pull request's head when the first fix run of this
 	// record started. The suppression check reads the diff from Head to
 	// the head now, so a later try is judged with the earlier one.
