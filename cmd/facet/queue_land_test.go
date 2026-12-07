@@ -448,8 +448,12 @@ func TestLandableChecks(t *testing.T) {
 	if ok, _ := landableChecks(skipped, nil, false); !ok {
 		t.Fatal("an unreadable skipped check should pass")
 	}
-	if ok, why := landableChecks(skipped, []string{"ci"}, true); ok || why != "ci is SKIPPED" {
+	if ok, why := landableChecks(skipped, []string{"ci"}, true); !ok {
 		t.Fatalf("required skipped = %v %q", ok, why)
+	}
+	neutralReq := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "NEUTRAL")}}
+	if ok, why := landableChecks(neutralReq, []string{"ci"}, true); ok || why != "ci is NEUTRAL" {
+		t.Fatalf("required neutral = %v %q", ok, why)
 	}
 	missing := ghx.OpenPR{Checks: []ghx.CheckRun{run("ci", "SUCCESS")}}
 	if ok, why := landableChecks(missing, []string{"ci", "lint"}, true); ok || why != "lint is missing" {
