@@ -78,7 +78,7 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	// still updated when it is behind its base.
 	byItself := true
 	if r.cfg.Manual != nil {
-		if r.touchStop(iss) != "" {
+		if r.landStop(iss) != "" {
 			return false
 		}
 		byItself = r.mayMergeByItself(iss, pr, got.at)
@@ -102,7 +102,7 @@ func (r *queueRunner) land(ctx context.Context, iss queuedIssue, pr ghx.OpenPR, 
 	}
 	// An update or a merge acts on the pull request: read the issue again
 	// first.
-	if r.touchStop(iss) != "" {
+	if r.landStop(iss) != "" {
 		return false
 	}
 	behind, err := r.isBehindBase(iss.Repo, pr, status)
@@ -365,7 +365,7 @@ func (r *queueRunner) sayManual(iss queuedIssue, pr ghx.OpenPR, v mergehold.Verd
 // queue may not merge: left on, GitHub would merge it once its checks pass.
 // A list of files that cannot be read counts as may not.
 func (r *queueRunner) stopAutoMerge(iss queuedIssue, pr ghx.OpenPR, listed time.Time) {
-	if r.cfg.Manual == nil || pr.AutoMergeRequest == nil || r.touchStop(iss) != "" {
+	if r.cfg.Manual == nil || pr.AutoMergeRequest == nil || r.landStop(iss) != "" {
 		return
 	}
 	if r.mayMergeByItself(iss, pr, listed) {
