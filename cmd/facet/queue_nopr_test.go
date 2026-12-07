@@ -245,6 +245,8 @@ func TestNoPRLabelFailureParksTheIssueAndRetriesOnlyTheLabel(t *testing.T) {
 	fl := &failingLabels{fail: true}
 	r.env.addLabel = fl.add
 	_ = env
+	// A long wait keeps the real clock from reaching it between the calls.
+	r.cfg.Wait = time.Hour
 	iss := noPRIssue()
 	r.recordStarted([]queuedIssue{iss}, "")
 	r.noteNoPR(context.Background(), iss)
