@@ -102,10 +102,14 @@ type queueEnv struct {
 	lanes func(ctx context.Context, argv []string) ([]byte, error)
 	now   func() time.Time
 	out   io.Writer
+	// canonical gives a repository's current owner/name. Nil leaves the
+	// configured names and the state keys as they are.
+	canonical func(repo string) (string, error)
 }
 
 func realQueueEnv() queueEnv {
 	return queueEnv{
+		canonical: ghx.CLI{}.CanonicalRepo,
 		list: func(repo, label string) ([]ghx.Issue, error) {
 			return gh.OpenIssues(repo, label)
 		},
@@ -508,9 +512,16 @@ func runQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 }
 
 func runQueueLocked(ctx context.Context, cfg queueConfig, env queueEnv) error {
+	cfg, notes, err := canonicalizeQueueStart(cfg, env)
+	if err != nil {
+		return err
+	}
 	r, err := newQueueRunner(cfg, env, false)
 	if err != nil {
 		return err
+	}
+	for _, n := range notes {
+		r.logf("%s", n)
 	}
 	if cfg.Priorities != "" {
 		r.logf("queue: up to %d agent(s), at most %d per repository, label %s, projects from %s", cfg.Max, cfg.PerRepo, cfg.Label, cfg.Priorities)

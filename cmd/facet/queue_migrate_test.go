@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 )
 
 // fakeCanon maps the old owner to the new one and knows one rename.
@@ -123,5 +125,86 @@ func TestMigrateQueueStateFileRefusesWhileTheQueueRuns(t *testing.T) {
 	defer release()
 	if _, _, err := migrateQueueStateFile(path, fakeCanon, time.Now()); err == nil || !strings.Contains(err.Error(), "in use") {
 		t.Fatalf("want an in-use refusal, got %v", err)
+	}
+}
+
+func startEnv() queueEnv {
+	return queueEnv{
+		canonical: fakeCanon,
+		now:       func() time.Time { return time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC) },
+	}
+}
+
+func TestCanonicalizeQueueStartRenamesReposAndState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := movedState().save(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg := queueConfig{
+		State: path,
+		Repos: []string{"old-owner/hosting", "new-org/hosting", "new-org/was-called"},
+		Manual: &mergehold.Policy{
+			Paths: []string{"x"},
+			Repos: map[string]mergehold.Rule{"old-owner/hosting": {}},
+		},
+	}
+	got, notes, err := canonicalizeQueueStart(cfg, startEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"new-org/hosting", "new-org/is-called"}; strings.Join(got.Repos, ",") != strings.Join(want, ",") {
+		t.Errorf("repos %v, want %v", got.Repos, want)
+	}
+	if _, ok := got.Manual.Repos["new-org/hosting"]; !ok || len(got.Manual.Repos) != 1 {
+		t.Errorf("manual repos not moved: %v", got.Manual.Repos)
+	}
+	if _, ok := cfg.Manual.Repos["old-owner/hosting"]; !ok {
+		t.Error("the caller's policy was changed")
+	}
+	if len(notes) == 0 {
+		t.Error("no note about the move")
+	}
+	st, err := loadQueueState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Started["new-org/hosting#548"]; !ok {
+		t.Errorf("state not re-keyed: %+v", st.Started)
+	}
+	if m, _ := filepath.Glob(path + ".bak-*"); len(m) != 1 {
+		t.Errorf("backups %v, want one", m)
+	}
+}
+
+func TestCanonicalizeQueueStartKeepsNamesWhenGitHubFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := movedState().save(path); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	cfg := queueConfig{State: path, Repos: []string{"old-owner/hosting", "unknown/repo"}}
+	got, notes, err := canonicalizeQueueStart(cfg, startEnv())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got.Repos, ",") != "old-owner/hosting,unknown/repo" || len(notes) != 1 {
+		t.Errorf("repos %v notes %v", got.Repos, notes)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("state changed")
+	}
+}
+
+func TestCanonicalizeQueueStartStopsOnACollision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st := newQueueState()
+	st.Started["old-owner/hosting#1"] = startedIssue{Repo: "old-owner/hosting", Number: 1}
+	st.Started["new-org/hosting#1"] = startedIssue{Repo: "new-org/hosting", Number: 1}
+	if err := st.save(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg := queueConfig{State: path, Repos: []string{"new-org/hosting"}}
+	if _, _, err := canonicalizeQueueStart(cfg, startEnv()); err == nil {
+		t.Fatal("want an error for two records on one key")
 	}
 }
