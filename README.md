@@ -336,6 +336,12 @@ workspace is listed with what holds it, and is not an error. `--closed`
 narrows it as it narrows `--reapable`, and `--safe --dry-run` lists without
 deleting.
 
+A commit on no remote branch counts as pushed when a merged pull request
+contains it: reap asks GitHub for those pull requests, fetches each head as
+`refs/remotes/origin/pr/N`, and counts what those heads reach. This covers a
+squash merge from a branch of another name, whose branch was then deleted.
+When GitHub cannot answer, the workspace is still held.
+
 `facet reap --reapable --closed` is narrower, for a run nobody watches: it
 takes only an issue workspace whose branch has a merged or closed pull request
 and no open one, and reap would still delete it now. A pull request is found by
