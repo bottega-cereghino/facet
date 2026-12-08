@@ -101,6 +101,9 @@ func (r *queueRunner) censusReason(iss queuedIssue, now time.Time, skipped map[s
 			return censusBlockedLabel
 		}
 	}
+	if r.authorWhy(iss) != "" {
+		return censusAuthorNotAllowed
+	}
 	if r.inflight[k] {
 		return censusRunning
 	}

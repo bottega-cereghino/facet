@@ -42,6 +42,10 @@
       "\\bnoqa\\b"
     ]
   },
+  "authors": {
+    "associations": ["OWNER", "MEMBER", "COLLABORATOR"],
+    "logins": ["helper[bot]"]
+  },
   "lanes": {
     "command": ["lanes", "--json"]
   },

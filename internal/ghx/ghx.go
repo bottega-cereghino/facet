@@ -40,6 +40,10 @@ type Issue struct {
 	// Author opened the issue. gh's `--json author` fills it; the REST API
 	// calls the field `user`, mapped in parseRESTIssue.
 	Author User `json:"author"`
+	// AuthorAssociation is how the author relates to the repository, as REST
+	// reports it: OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, NONE and so on.
+	// Empty when the call that made this value does not ask for it.
+	AuthorAssociation string `json:"author_association"`
 	// CreatedAt is when the issue was opened, RFC3339, as `gh issue list
 	// --json createdAt` reports it. Empty when this value came from a call
 	// that does not ask for the field.

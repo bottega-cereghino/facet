@@ -267,3 +267,20 @@ func TestRateLimitedFallsBackToTheRateLimitEndpoint(t *testing.T) {
 		t.Fatalf("rateLimited = %+v, want the fallback's reset", rl)
 	}
 }
+
+func TestOpenIssuesReadsTheAuthorAndAssociation(t *testing.T) {
+	withTempCache(t)
+	body := `[{"number": 7, "state": "open", "user": {"login": "helper[bot]"}, "author_association": "COLLABORATOR"},
+	  {"number": 8, "state": "open"}]`
+	fakeGhRoutes(t, map[string]string{page1Path: "HTTP/2.0 200 OK\r\nEtag: W/\"a\"\r\n\r\n" + body})
+	got, err := (CLI{}).OpenIssues("acme/widgets", "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Author.Login != "helper[bot]" || got[0].AuthorAssociation != "COLLABORATOR" {
+		t.Fatalf("OpenIssues = %+v", got)
+	}
+	if got[1].Author.Login != "" || got[1].AuthorAssociation != "" {
+		t.Errorf("missing author info should stay empty: %+v", got[1])
+	}
+}

@@ -78,6 +78,7 @@ jobs:
       - run: make vet
       - run: make lint
       - run: make architecture
+      - run: make agents-size
       - name: Install shellcheck
         run: |
           cd "$RUNNER_TEMP"

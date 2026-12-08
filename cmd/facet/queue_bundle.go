@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/bottega-cereghino/facet/internal/render"
 )
 
 // aloneLabels are issue labels that are one run, whatever the agent's
@@ -136,14 +138,14 @@ func queueVars(cfg queueConfig, run []queuedIssue, ws, effort string) map[string
 	return map[string]string{
 		"repo":      iss.Repo,
 		"number":    strconv.Itoa(iss.Issue.Number),
-		"title":     iss.Issue.Title,
+		"title":     render.InlineText(iss.Issue.Title),
 		"workspace": ws,
 		"label":     cfg.Label,
 		"url":       iss.Issue.URL,
 		"effort":    effort,
 		"issues":    issuesText(run),
 		"bundle":    strconv.Itoa(len(run)),
-		"labels":    strings.Join(iss.Issue.LabelNames(), ","),
+		"labels":    strings.Join(inlineAll(iss.Issue.LabelNames()), ","),
 		"marker":    "",
 	}
 }
@@ -164,7 +166,16 @@ func gateArgv(cfg queueConfig, run []queuedIssue, effort string) []string {
 func issuesText(run []queuedIssue) string {
 	lines := make([]string, len(run))
 	for i, iss := range run {
-		lines[i] = fmt.Sprintf("%s#%d: %s", iss.Repo, iss.Issue.Number, iss.Issue.Title)
+		lines[i] = fmt.Sprintf("%s#%d: %s", iss.Repo, iss.Issue.Number, render.InlineText(iss.Issue.Title))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// inlineAll puts each name on one line, control characters replaced by spaces.
+func inlineAll(names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = render.InlineText(n)
+	}
+	return out
 }
