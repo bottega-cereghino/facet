@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/bottega-cereghino/facet/internal/gitx"
@@ -59,15 +60,20 @@ func unpushedLanding(git gitx.Runner, dir, repo string, commitPR CommitPRLookup,
 			// nothing to add.
 			continue
 		}
-		// A candidate exists, so the landing proof genuinely needed def. An
-		// unresolvable default branch is only worth disclosing once it has
-		// actually decided something (facet#80).
-		defUnresolved = def == ""
 		shaOut, err := git.Run(dir, nil, "rev-parse", ref)
 		if err != nil {
 			return 0, 0, false, err
 		}
 		tip := strings.TrimSpace(shaOut)
+		// A commit inside a merged pull request's head is on GitHub, whatever
+		// that branch was called or became (#680).
+		if shas = notInPullHeads(git, dir, repo, tip, ref, commitPR, pushed, shas); len(shas) == 0 {
+			continue
+		}
+		// A candidate exists, so the landing proof genuinely needed def. An
+		// unresolvable default branch is only worth disclosing once it has
+		// actually decided something (facet#80).
+		defUnresolved = def == ""
 		isHead := ref == current || ref == "HEAD"
 		into := unpushedShas
 		if proofLanded(git, dir, tip, repo, def, commitPR, isHead) {
@@ -231,4 +237,43 @@ func symbolicRef(git gitx.Runner, dir, ref string) bool {
 	}
 	var gitErr *gitx.Error
 	return !errors.As(err, &gitErr) || gitErr.ExitCode != 1
+}
+
+// notInPullHeads returns the shas of ref's candidate commits that no merged
+// pull request's head reaches. It asks GitHub for the merged pull requests
+// that contain tip, fetches each head as refs/remotes/origin/pr/N, and walks
+// ref again with those refs counted as pushed. Whenever GitHub cannot answer,
+// or a fetch fails, it returns shas unchanged: the workspace keeps holding.
+// Only a counted origin's pull requests are asked about.
+func notInPullHeads(git gitx.Runner, dir, repo, tip, ref string, commitPR CommitPRLookup, pushed pushedRefs, shas []string) []string {
+	lookup, ok := commitPR.(CommitPRsLookup)
+	if !ok || !pushed.origin {
+		return shas
+	}
+	prs, err := lookup.MergedPRsForSHA(repo, tip)
+	if err != nil || len(prs) == 0 {
+		return shas
+	}
+	var heads []string
+	for _, pr := range prs {
+		head := fmt.Sprintf("refs/remotes/origin/pr/%d", pr.Number)
+		args := []string{"fetch", "--no-tags", "--", "origin", fmt.Sprintf("+refs/pull/%d/head:%s", pr.Number, head)}
+		if tr, ok := git.(timeoutRunner); ok {
+			_, err = tr.RunTimeout(dir, nil, fetchTimeout, args...)
+		} else {
+			_, err = git.Run(dir, nil, args...)
+		}
+		if err == nil {
+			heads = append(heads, head)
+		}
+	}
+	if len(heads) == 0 {
+		return shas
+	}
+	// pushed.not() leaves rev-list negating, so the heads follow it as they are.
+	out, err := git.Run(dir, nil, append(append([]string{"rev-list", ref}, pushed.not()...), heads...)...)
+	if err != nil {
+		return shas
+	}
+	return strings.Fields(out)
 }

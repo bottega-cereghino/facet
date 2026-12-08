@@ -191,6 +191,13 @@ type CommitPRLookup interface {
 	MergedPRForSHA(repo, sha string) (*ghx.PRForCommit, error)
 }
 
+// CommitPRsLookup lists every merged pull request that had a commit. Optional
+// like CommitPRLookup: without it, the pull-request heads are not fetched and
+// a commit inside one is not counted as pushed.
+type CommitPRsLookup interface {
+	MergedPRsForSHA(repo, sha string) ([]ghx.PRForCommit, error)
+}
+
 // timeoutRunner is implemented by gitx.Git for operations that must not hang
 // the caller forever -- a fetch against a blackholed connection or captive
 // portal never returns on its own. Optional, the same way LiveRootChecker is

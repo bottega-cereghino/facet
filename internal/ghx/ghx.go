@@ -417,7 +417,18 @@ func (CLI) ViewPR(repo, branch string) (*PR, error) {
 // (an earlier teardown script recorded this exact near-miss, facet#66). The
 // commit->pulls REST endpoint is the query that
 // actually answers it.
-func (CLI) MergedPRForSHA(repo, sha string) (*PRForCommit, error) {
+func (c CLI) MergedPRForSHA(repo, sha string) (*PRForCommit, error) {
+	prs, err := c.MergedPRsForSHA(repo, sha)
+	if err != nil || len(prs) == 0 {
+		return nil, err
+	}
+	return &prs[0], nil
+}
+
+// MergedPRsForSHA lists every merged pull request that had sha as a commit,
+// from the same endpoint as MergedPRForSHA. A commit that squash-merged from
+// a branch of another name can be inside several heads; reap fetches each.
+func (CLI) MergedPRsForSHA(repo, sha string) ([]PRForCommit, error) {
 	out, err := run("api", fmt.Sprintf("repos/%s/commits/%s/pulls", repo, sha))
 	if err != nil {
 		// GitHub answers a commit it does not have (a HEAD never pushed) with
@@ -429,14 +440,14 @@ func (CLI) MergedPRForSHA(repo, sha string) (*PRForCommit, error) {
 		}
 		return nil, err
 	}
-	var prs []PRForCommit
+	var prs, merged []PRForCommit
 	if err := json.Unmarshal(out, &prs); err != nil {
 		return nil, err
 	}
 	for _, pr := range prs {
 		if pr.MergedAt != "" {
-			return &pr, nil
+			merged = append(merged, pr)
 		}
 	}
-	return nil, nil
+	return merged, nil
 }

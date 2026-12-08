@@ -391,6 +391,15 @@ func (m mergedHeadLookup) MergedPRForSHA(repo, sha string) (*ghx.PRForCommit, er
 	return nil, nil
 }
 
+// MergedPRsForSHA passes the lookup through, so the merged pull requests'
+// heads can still be fetched when a merged head is named.
+func (m mergedHeadLookup) MergedPRsForSHA(repo, sha string) ([]ghx.PRForCommit, error) {
+	if l, ok := m.PRLookup.(workspace.CommitPRsLookup); ok {
+		return l.MergedPRsForSHA(repo, sha)
+	}
+	return nil, nil
+}
+
 // prLookupFor is gh, or gh told the merged head. An empty head is plain gh.
 func prLookupFor(head string) workspace.PRLookup {
 	head = strings.TrimSpace(head)
