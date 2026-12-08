@@ -31,10 +31,10 @@ SHELLCHECK ?= shellcheck
 # path here; locally the shfmt on PATH runs (`brew install shfmt`).
 SHFMT ?= shfmt
 
-.PHONY: check build fmt fmt-fix vet lint architecture shellcheck shfmt test tidy vuln health clean
+.PHONY: check agents-size build fmt fmt-fix vet lint architecture shellcheck shfmt test tidy vuln health clean
 
 ## check: everything CI's first tier runs
-check: architecture fmt vet lint shellcheck shfmt test tidy vuln
+check: architecture agents-size fmt vet lint shellcheck shfmt test tidy vuln
 
 ## build: compile the binary
 build:
@@ -63,6 +63,10 @@ lint:
 ## architecture: import boundaries, cycles and source-file count ratchets
 architecture:
 	go run ./scripts/check-architecture.go
+
+## agents-size: AGENTS.md stays under 6,144 bytes
+agents-size:
+	./scripts/check-agents-size.sh
 
 ## shellcheck: the shell scripts, sourced files followed (-x)
 shellcheck:
