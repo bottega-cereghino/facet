@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/bottega-cereghino/facet/internal/ghx"
+	"github.com/bottega-cereghino/facet/internal/mergehold"
 	"github.com/bottega-cereghino/facet/internal/render"
 )
 
@@ -538,6 +539,12 @@ func migrateQueueStateFile(path string, canon func(string) (string, error), now 
 		return "", 0, err
 	}
 	defer release()
+	return migrateQueueStateLocked(path, canon, now)
+}
+
+// migrateQueueStateLocked is migrateQueueStateFile for a caller that already
+// holds the state lock.
+func migrateQueueStateLocked(path string, canon func(string) (string, error), now time.Time) (string, int, error) {
 	st, err := loadQueueState(path)
 	if err != nil {
 		return "", 0, err
@@ -702,4 +709,58 @@ func (r *queueRunner) recordAuthorSkips(ranked []queuedIssue) {
 			r.recordDecision(iss.Repo, fmt.Sprint(iss.Issue.Number), r.laneFor(iss), "skip", why)
 		}
 	}
+}
+
+// canonicalizeQueueStart runs once when the queue starts, with the state lock
+// held. It replaces each configured repository, and each manualMerge entry,
+// by the canonical owner/name GitHub gives, and re-keys the state file the
+// same way (backup first), so an old owner or a rename cannot orphan the
+// records. When GitHub cannot be asked, the names stay as configured and the
+// state is not touched: the notes say so. Two records on one canonical key
+// stop the start, as migrate-state does.
+func canonicalizeQueueStart(cfg queueConfig, env queueEnv) (queueConfig, []string, error) {
+	if env.canonical == nil {
+		return cfg, nil, nil
+	}
+	var notes []string
+	repos := make([]string, 0, len(cfg.Repos))
+	have := map[string]bool{}
+	renamed := map[string]string{}
+	for _, repo := range cfg.Repos {
+		c, err := env.canonical(repo)
+		if err != nil {
+			return cfg, []string{fmt.Sprintf("queue: canonical name of %s: %v\nfix: the configured names and the state keys stay as they are until the queue restarts with GitHub reachable", repo, err)}, nil
+		}
+		if c != repo {
+			notes = append(notes, fmt.Sprintf("queue: repository %s is now %s", repo, c))
+		}
+		renamed[strings.ToLower(repo)] = c
+		if have[strings.ToLower(c)] {
+			continue
+		}
+		have[strings.ToLower(c)] = true
+		repos = append(repos, c)
+	}
+	if cfg.State != "" {
+		backup, moved, err := migrateQueueStateLocked(cfg.State, env.canonical, env.now())
+		if err != nil {
+			return cfg, nil, err
+		}
+		if moved > 0 {
+			notes = append(notes, fmt.Sprintf("queue: moved %d state keys to canonical repository names; backup %s", moved, backup))
+		}
+	}
+	cfg.Repos = repos
+	if cfg.Manual != nil {
+		m := *cfg.Manual
+		m.Repos = make(map[string]mergehold.Rule, len(cfg.Manual.Repos))
+		for k, rule := range cfg.Manual.Repos {
+			if c, ok := renamed[k]; ok {
+				k = strings.ToLower(c)
+			}
+			m.Repos[k] = rule
+		}
+		cfg.Manual = &m
+	}
+	return cfg, notes, nil
 }
