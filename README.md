@@ -487,7 +487,9 @@ shell, three seconds). The command prints JSON,
 `{"lanes":[{"lane":"name","room":"yes"}]}`, with `room` of `yes`, `no` or
 `unknown`. `key` is read as well as `lane`. A lane the answer does not name, or
 a command that fails or prints nothing usable, leaves every lane open: a
-missing answer is not "no room".
+missing answer is not "no room". The heartbeat file lists each configured lane
+in `lanes` (`name`, its latest `room` or `""`, `running`, `max`); the field is
+omitted when no model lane is configured.
 
 The command is an argument list, not a shell command. One argument contains
 `{prompt}`, and that is where the task text goes. The issue title is
