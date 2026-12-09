@@ -482,6 +482,13 @@ replace the empty-label default agent, so the two cannot be set together. An
 agent that still carries a label (`plan-first`, say) is chosen by that label as
 before, and a `lane:` or `model:` label on an issue picks nothing.
 
+`lanes.strategy` sets how a lane is picked: `"first"` (the default when
+omitted) is the order above; `"round-robin"` rotates across the lanes that
+have room (room not `no`, runs under `max`), moving a cursor past the lane
+each start, so `gemini`, `codex`, `claude` take successive starts in turn and
+a closed or full lane is skipped without losing the order. Any other value
+is refused at load.
+
 When `lanes` is set, the queue runs `lanes.command` once before each start (no
 shell, three seconds). The command prints JSON,
 `{"lanes":[{"lane":"name","room":"yes"}]}`, with `room` of `yes`, `no` or

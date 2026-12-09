@@ -21,13 +21,22 @@ const lanesTimeout = 3 * time.Second
 
 // queueLanesFile is the JSON shape of the lanes block, before checks.
 type queueLanesFile struct {
-	Command []string `json:"command"`
+	Command  []string `json:"command"`
+	Strategy string   `json:"strategy"`
 }
 
+const (
+	laneStrategyFirst      = "first"
+	laneStrategyRoundRobin = "round-robin"
+)
+
 // queueLanes is a validated lanes block. Command prints which plans have
-// room.
+// room. Strategy is "first" or "round-robin". cursor is the agent index the
+// round-robin scan starts at; it moves past a lane each time a run starts.
 type queueLanes struct {
-	Command []string
+	Command  []string
+	Strategy string
+	cursor   int
 }
 
 func normalizeLanes(raw *queueLanesFile) (*queueLanes, error) {
@@ -39,7 +48,15 @@ func normalizeLanes(raw *queueLanesFile) (*queueLanes, error) {
 	}
 	cmd := append([]string(nil), raw.Command...)
 	cmd[0] = strings.TrimSpace(cmd[0])
-	return &queueLanes{Command: cmd}, nil
+	strategy := strings.ToLower(strings.TrimSpace(raw.Strategy))
+	switch strategy {
+	case "":
+		strategy = laneStrategyFirst
+	case laneStrategyFirst, laneStrategyRoundRobin:
+	default:
+		return nil, fmt.Errorf("queue config: lanes.strategy %q is not known\nfix: set strategy to %q or %q, or omit it", raw.Strategy, laneStrategyFirst, laneStrategyRoundRobin)
+	}
+	return &queueLanes{Command: cmd, Strategy: strategy}, nil
 }
 
 // resolveAgent is agentFor, except that a model lane resolves to the first
@@ -76,14 +93,40 @@ func (c queueConfig) hasLanes() bool {
 
 // openLane is the first model lane, in config order, whose room is not
 // "no". A lane the lanes command does not name is open: not knowing is not
-// a closed lane.
+// a closed lane. With lanes.strategy "round-robin" the scan starts at the
+// cursor instead of the top and wraps around. openLane only reads the
+// cursor; advanceLane moves it when a run starts.
 func (c queueConfig) openLane(rooms map[string]string) (queueAgent, bool) {
-	for _, a := range c.Agents {
+	n := len(c.Agents)
+	start := 0
+	if c.roundRobin() && n > 0 {
+		start = c.Lanes.cursor % n
+	}
+	for i := 0; i < n; i++ {
+		a := c.Agents[(start+i)%n]
 		if a.Lane != "" && !strings.EqualFold(rooms[a.Lane], "no") {
 			return a, true
 		}
 	}
 	return queueAgent{}, false
+}
+
+func (c queueConfig) roundRobin() bool {
+	return c.Lanes != nil && c.Lanes.Strategy == laneStrategyRoundRobin
+}
+
+// advanceLane moves the round-robin cursor past the lane a run started on.
+// It does nothing for the "first" strategy or for an agent that is no lane.
+func (c queueConfig) advanceLane(lane string) {
+	if !c.roundRobin() || lane == "" {
+		return
+	}
+	for i, a := range c.Agents {
+		if a.Lane == lane {
+			c.Lanes.cursor = (i + 1) % len(c.Agents)
+			return
+		}
+	}
 }
 
 // roomsWithCapacity is rooms plus a "no" for each model lane that already

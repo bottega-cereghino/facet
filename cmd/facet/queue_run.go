@@ -1183,11 +1183,14 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
 	agent := "default"
+	lane := ""
 	if a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
 		agent = a.name()
+		lane = a.Lane
 	}
 	key := run[0].key()
 	r.mu.Lock()
+	r.cfg.advanceLane(lane)
 	r.running++
 	r.repoRunning[run[0].Repo]++
 	for _, iss := range run {

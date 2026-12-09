@@ -197,3 +197,70 @@ func TestQueueSpreadsRunsOverModelLanes(t *testing.T) {
 		t.Fatalf("claude runs = %d, want the rest 2:\n%s", got, s.buf.String())
 	}
 }
+
+func roundRobinLanes(strategy string) queueConfig {
+	cfg := modelLanes()
+	cfg.Lanes = &queueLanes{Command: []string{"lanes"}, Strategy: strategy}
+	return cfg
+}
+
+// startOne picks a lane the way the queue does, then records the start.
+func startOne(t *testing.T, cfg queueConfig, rooms map[string]string) string {
+	t.Helper()
+	a, err := cfg.resolveAgent([]string{"next"}, rooms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.advanceLane(a.Lane)
+	return a.name()
+}
+
+func TestLaneStrategyFirstKeepsFirstOpenLane(t *testing.T) {
+	for _, strategy := range []string{"", "first"} {
+		cfg := roundRobinLanes(strategy)
+		for i := 0; i < 3; i++ {
+			if got := startOne(t, cfg, nil); got != "gemini" {
+				t.Fatalf("strategy %q start %d: %q", strategy, i, got)
+			}
+		}
+	}
+}
+
+func TestLaneStrategyRoundRobinCycles(t *testing.T) {
+	cfg := roundRobinLanes("round-robin")
+	for i, want := range []string{"gemini", "codex", "claude", "gemini", "codex"} {
+		if got := startOne(t, cfg, nil); got != want {
+			t.Fatalf("start %d: %q, want %s", i, got, want)
+		}
+	}
+}
+
+func TestLaneStrategyRoundRobinSkipsClosedAndFull(t *testing.T) {
+	cfg := roundRobinLanes("round-robin")
+	if got := startOne(t, cfg, nil); got != "gemini" {
+		t.Fatalf("first: %q", got)
+	}
+	// codex is full (max 1, one running): the cursor moves on to claude.
+	rooms := cfg.roomsWithCapacity(nil, map[string]int{"codex": 1})
+	if got := startOne(t, cfg, rooms); got != "claude" {
+		t.Fatalf("codex full: %q", got)
+	}
+	// gemini is closed: the cursor wraps past it to codex.
+	if got := startOne(t, cfg, map[string]string{"gemini": "no"}); got != "codex" {
+		t.Fatalf("gemini closed: %q", got)
+	}
+	if got := startOne(t, cfg, nil); got != "claude" {
+		t.Fatalf("order kept: %q", got)
+	}
+}
+
+func TestLaneStrategyUnknownIsRefused(t *testing.T) {
+	_, err := loadTempConfig(t, `{
+		"repos": ["acme/widgets"],
+		"agents": [{"lane": "gemini", "command": ["g", "{prompt}"]}],
+		"lanes": {"command": ["lanes"], "strategy": "random"}
+	}`)
+	if err == nil || !strings.Contains(err.Error(), "fix:") || !strings.Contains(err.Error(), "strategy") {
+		t.Fatalf("err = %v", err)
+	}
+}
