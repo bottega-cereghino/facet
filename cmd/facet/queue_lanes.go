@@ -151,7 +151,7 @@ func (c queueConfig) roomsWithCapacity(rooms map[string]string, running map[stri
 // refreshRooms runs the lanes command once for this tick. A failure leaves
 // rooms nil, so every lane stays open: a missing answer is not "no".
 func (r *queueRunner) refreshRooms(ctx context.Context) {
-	r.rooms = nil
+	r.setRooms(nil)
 	if r.cfg.Lanes == nil || len(r.cfg.Lanes.Command) == 0 {
 		return
 	}
@@ -169,7 +169,15 @@ func (r *queueRunner) refreshRooms(ctx context.Context) {
 		r.logf("queue: %s; every lane stays open", err.Error())
 		return
 	}
+	r.setRooms(rooms)
+}
+
+// setRooms stores this tick's lanes answer. The heartbeat reads it from other
+// goroutines, so it is written under r.mu.
+func (r *queueRunner) setRooms(rooms map[string]string) {
+	r.mu.Lock()
 	r.rooms = rooms
+	r.mu.Unlock()
 }
 
 // runLanes runs the lanes command and returns its standard output.
