@@ -126,6 +126,7 @@ func TestIdleLogDistinguishesZeroListedFromAllSkipped(t *testing.T) {
 		openIssue(4, "2026-01-04T00:00:00Z"),
 		openIssue(5, "2026-01-05T00:00:00Z"),
 	}
+	g.r.state.Started["acme/widgets#4"] = startedIssue{Repo: "acme/widgets", Number: 4, At: g.now, Marker: testMarker(4)}
 	g.r.done["acme/widgets#4"] = true
 	g.r.retryAt["acme/widgets#5"] = g.now.Add(time.Hour)
 	want = stamp + " queue: 0 of 5 open issue(s) labelled " + g.r.cfg.Label +

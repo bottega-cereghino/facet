@@ -999,6 +999,7 @@ func TestQueueDoneEntriesExpire(t *testing.T) {
 	st := newQueueState()
 	st.Done["acme/widgets#5"] = time.Now().Add(-startedKeep - time.Hour)
 	st.Done["acme/widgets#6"] = time.Now().Add(-time.Hour)
+	st.Started["acme/widgets#6"] = startedIssue{Repo: "acme/widgets", Number: 6, At: time.Now().Add(-time.Hour), Marker: testMarker(6)}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
