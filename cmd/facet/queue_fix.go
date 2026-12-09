@@ -449,6 +449,7 @@ func (r *queueRunner) releaseUnblocked(issues []queuedIssue) {
 	if r.dry || r.state == nil || fix == nil || fix.BlockLabel == "" {
 		return
 	}
+	changed := len(r.releaseBlockedFix(issues)) > 0
 	var released []string
 	r.mu.Lock()
 	for _, iss := range issues {
@@ -468,9 +469,66 @@ func (r *queueRunner) releaseUnblocked(issues []queuedIssue) {
 	for _, k := range released {
 		r.logf("queue: %s: the %s label was removed; starting it again", k, fix.BlockLabel)
 	}
-	if len(released) > 0 {
+	if changed || len(released) > 0 {
 		r.saveState()
 	}
+}
+
+// releaseBlockedFix frees issues whose fix tries ran out and whose block
+// label a person removed. With a pull request still open the fix record
+// starts again and the started record stays, so the pull request is not
+// orphaned; with none, every mark of the run goes and the issue starts at
+// once. A listing that fails releases nothing this tick. It returns one
+// entry per issue released.
+func (r *queueRunner) releaseBlockedFix(issues []queuedIssue) []string {
+	fix := r.cfg.Fix
+	var cands []queuedIssue
+	r.mu.Lock()
+	for _, iss := range issues {
+		k := iss.key()
+		if rec := r.state.Fixes[k]; rec != nil && rec.Blocked && !r.inflight[k] && !hasLabel(&iss.Issue, fix.BlockLabel) {
+			cands = append(cands, iss)
+		}
+	}
+	r.mu.Unlock()
+	var released []string
+	for _, iss := range cands {
+		open := false
+		if r.env.prs != nil {
+			_, ok, err := r.openPRForErr(iss)
+			if err != nil {
+				continue
+			}
+			open = ok
+		}
+		k := iss.key()
+		r.mu.Lock()
+		rec := r.state.Fixes[k]
+		if rec == nil || !rec.Blocked || r.inflight[k] {
+			r.mu.Unlock()
+			continue
+		}
+		if open {
+			rec.Blocked = false
+			rec.Runs = 0
+			r.mu.Unlock()
+			r.logf("queue: %s: the %s label was removed; fixing its pull request again", k, fix.BlockLabel)
+			released = append(released, "")
+			continue
+		}
+		lk := landKey(iss.Repo, r.state.Started[k].PR)
+		delete(r.state.Fixes, k)
+		delete(r.state.Started, k)
+		delete(r.state.Done, k)
+		delete(r.done, k)
+		delete(r.retryAt, k)
+		delete(r.stalls, lk)
+		delete(r.state.Merges, lk)
+		r.mu.Unlock()
+		r.logf("queue: %s: the %s label was removed; starting it again", k, fix.BlockLabel)
+		released = append(released, k)
+	}
+	return released
 }
 
 // startedKeep is how long a started issue with no open pull request stays
