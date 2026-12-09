@@ -88,6 +88,7 @@ func TestDoneEntryExpiresInMemoryAfterStartedKeep(t *testing.T) {
 	g := newReleaseRig(t)
 	k := "acme/widgets#1"
 	g.issues = []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}
+	g.r.state.Started[k] = startedIssue{Repo: "acme/widgets", Number: 1, At: g.now, Marker: testMarker(1)}
 	g.r.markRunDone([]queuedIssue{{Repo: "acme/widgets", Issue: g.issues[0]}})
 	if !g.r.done[k] || g.r.state.Done[k].IsZero() {
 		t.Fatal("run not marked done")

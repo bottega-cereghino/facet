@@ -775,3 +775,76 @@ func TestQueueRefusesAStateFileAnotherQueueHolds(t *testing.T) {
 func testDryQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 	return dryQueue(ctx, cfg, ownerSeams(env))
 }
+
+// seedDoneRun is issue 1 after its agent exited 0 at g.now minus ago, with
+// the pull request recorded as pr (0: not seen yet).
+func (g *releaseRig) seedDoneRun(pr int, ago time.Duration) string {
+	k := "acme/widgets#1"
+	at := g.now.Add(-ago)
+	g.r.state.Started[k] = startedIssue{Repo: "acme/widgets", Number: 1, PR: pr, At: at.Add(-time.Hour), Marker: testMarker(1)}
+	g.r.state.Done[k] = at
+	g.r.state.Merges[landKey("acme/widgets", pr)] = &mergeHold{}
+	g.r.state.NoPR[k] = &noPRRecord{}
+	g.r.done[k] = true
+	g.issues = []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}
+	return k
+}
+
+func (g *releaseRig) scanAndPick(t *testing.T) []queuedIssue {
+	t.Helper()
+	g.r.round = map[string]prListing{}
+	g.r.scanQueuePRs(context.Background())
+	return g.pick(t)
+}
+
+// A recorded pull request closed without merging frees the open issue (#691).
+func TestClosedRecordedPRRestartsOpenIssue(t *testing.T) {
+	g := newReleaseRig(t)
+	k := g.seedDoneRun(11, time.Hour)
+	g.r.state.Fixes[k] = &fixRecord{PR: 11, Runs: 1}
+	if run := g.scanAndPick(t); len(run) != 1 || run[0].key() != k {
+		t.Fatalf("pick = %v, want %s", keys(run), k)
+	}
+	st := g.r.state
+	if len(st.Started) != 0 || len(st.Done) != 0 || g.r.done[k] || st.Fixes[k] != nil || len(st.Merges) != 0 || st.NoPR[k] != nil {
+		t.Fatalf("marks left: %+v", st)
+	}
+}
+
+// A pull request closed before it was recorded does not hold the issue for
+// startedKeep, but one that may still be appearing is waited for.
+func TestClosedUnrecordedPRDoesNotStrandOpenIssue(t *testing.T) {
+	g := newReleaseRig(t)
+	k := g.seedDoneRun(0, time.Minute)
+	if run := g.scanAndPick(t); len(run) != 0 {
+		t.Fatalf("started within the grace window: %v", keys(run))
+	}
+	g.now = g.now.Add(prGrace)
+	if run := g.scanAndPick(t); len(run) != 1 || run[0].key() != k {
+		t.Fatalf("pick = %v, want %s", keys(run), k)
+	}
+	if len(g.r.state.Started) != 0 || len(g.r.state.Done) != 0 || g.r.done[k] {
+		t.Fatalf("marks left: %+v", g.r.state)
+	}
+}
+
+// A done mark without a started record does not block an open issue.
+func TestOrphanDoneMarkDoesNotBlockOpenIssue(t *testing.T) {
+	g := newReleaseRig(t)
+	k := g.seedDoneRun(0, time.Minute)
+	delete(g.r.state.Started, k)
+	if run := g.pick(t); len(run) != 1 || run[0].key() != k {
+		t.Fatalf("pick = %v, want %s", keys(run), k)
+	}
+	if len(g.r.state.Done) != 0 || g.r.done[k] {
+		t.Fatalf("done mark left: %v", g.r.state.Done)
+	}
+	// An open pull request still stops a restart.
+	g2 := newReleaseRig(t)
+	k2 := g2.seedDoneRun(0, time.Minute)
+	delete(g2.r.state.Started, k2)
+	g2.prs = []ghx.OpenPR{redPR(11, "feature/1-thing")}
+	if run := g2.pick(t); len(run) != 0 {
+		t.Fatalf("double start: %v", keys(run))
+	}
+}
