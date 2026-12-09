@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -407,5 +408,60 @@ func TestQueueStatusMakesNoNetworkCallAndRunsNoGate(t *testing.T) {
 	}
 	if payload.State != "ok" {
 		t.Fatalf("state = %q, want ok", payload.State)
+	}
+}
+
+func TestQueueHeartbeatLanesReflectRunsAndRoom(t *testing.T) {
+	r := &queueRunner{
+		cfg: queueConfig{Agents: []queueAgent{
+			{Label: "plain", Command: []string{"a"}},
+			{Lane: "grok", Max: 2, Command: []string{"a"}},
+			{Lane: "codex", Command: []string{"a"}},
+		}},
+		env:    queueEnv{now: time.Now},
+		active: map[string]heartbeatRun{},
+	}
+	r.setRooms(map[string]string{"grok": "no", "codex": "unknown"})
+	r.active["acme/widgets#1"] = heartbeatRun{Issue: "acme/widgets#1", Agent: "grok", Since: time.Now()}
+	r.active["acme/widgets#2"] = heartbeatRun{Issue: "acme/widgets#2", Agent: "plain", Since: time.Now()}
+
+	want := []heartbeatLane{
+		{Name: "grok", Room: "no", Running: 1, Max: 2},
+		{Name: "codex", Room: "unknown", Running: 0, Max: 0},
+	}
+	if got := r.heartbeatSnapshot().Lanes; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lanes = %+v, want %+v", got, want)
+	}
+
+	r.setRooms(map[string]string{"grok": "yes"})
+	delete(r.active, "acme/widgets#1")
+	want = []heartbeatLane{
+		{Name: "grok", Room: "yes"},
+		{Name: "codex", Room: ""},
+	}
+	want[0].Max = 2
+	if got := r.heartbeatSnapshot().Lanes; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lanes after update = %+v, want %+v", got, want)
+	}
+
+	b, err := json.Marshal(r.heartbeatSnapshot())
+	if err != nil || !strings.Contains(string(b), `"lanes":[{"name":"grok","room":"yes","running":0,"max":2}`) {
+		t.Fatalf("json = %s err=%v", b, err)
+	}
+}
+
+func TestQueueHeartbeatOmitsLanesWithoutModelLanes(t *testing.T) {
+	r := &queueRunner{
+		cfg:    queueConfig{Agents: []queueAgent{{Command: []string{"a"}}}},
+		env:    queueEnv{now: time.Now},
+		active: map[string]heartbeatRun{},
+	}
+	hb := r.heartbeatSnapshot()
+	if hb.Lanes != nil {
+		t.Fatalf("lanes = %+v, want none", hb.Lanes)
+	}
+	b, err := json.Marshal(hb)
+	if err != nil || strings.Contains(string(b), `"lanes"`) {
+		t.Fatalf("json = %s err=%v", b, err)
 	}
 }

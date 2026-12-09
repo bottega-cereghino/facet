@@ -33,6 +33,16 @@ type heartbeatRun struct {
 	Since time.Time `json:"since"`
 }
 
+// heartbeatLane is one configured model lane: its latest room answer from the
+// lanes command ("yes", "no", "unknown" or "" when the command did not name
+// it), the runs going on it, and its configured max (0: no lane limit).
+type heartbeatLane struct {
+	Name    string `json:"name"`
+	Room    string `json:"room"`
+	Running int    `json:"running"`
+	Max     int    `json:"max"`
+}
+
 // queueHeartbeat is the JSON object written atomically to the heartbeat file
 // on every tick and when a run starts or ends.
 type queueHeartbeat struct {
@@ -50,22 +60,25 @@ type queueHeartbeat struct {
 	IgnoredPRs []ignoredPR `json:"ignored_prs,omitempty"`
 	// StalledPRs are queue pull requests reported as unlanded for stallAfter.
 	StalledPRs []stalledPR `json:"stalled_prs,omitempty"`
+	// Lanes lists each configured model lane; omitted when there are none.
+	Lanes []heartbeatLane `json:"lanes,omitempty"`
 }
 
 // queueStatusJSON is the --json output of `facet queue status`: the heartbeat
 // object plus age_seconds and state.
 type queueStatusJSON struct {
-	At              *time.Time     `json:"at,omitempty"`
-	PID             int            `json:"pid"`
-	Version         string         `json:"version"`
-	Running         []heartbeatRun `json:"running"`
-	Held            []string       `json:"held"`
-	LastError       string         `json:"last_error"`
-	ListPausedUntil *time.Time     `json:"list_paused_until,omitempty"`
-	IgnoredPRs      []ignoredPR    `json:"ignored_prs,omitempty"`
-	StalledPRs      []stalledPR    `json:"stalled_prs,omitempty"`
-	AgeSeconds      *float64       `json:"age_seconds"`
-	State           string         `json:"state"`
+	At              *time.Time      `json:"at,omitempty"`
+	PID             int             `json:"pid"`
+	Version         string          `json:"version"`
+	Running         []heartbeatRun  `json:"running"`
+	Held            []string        `json:"held"`
+	LastError       string          `json:"last_error"`
+	ListPausedUntil *time.Time      `json:"list_paused_until,omitempty"`
+	IgnoredPRs      []ignoredPR     `json:"ignored_prs,omitempty"`
+	StalledPRs      []stalledPR     `json:"stalled_prs,omitempty"`
+	Lanes           []heartbeatLane `json:"lanes,omitempty"`
+	AgeSeconds      *float64        `json:"age_seconds"`
+	State           string          `json:"state"`
 }
 
 // existingHoldFiles returns every hold file in paths that currently exists.
@@ -113,6 +126,7 @@ func (r *queueRunner) heartbeatSnapshot() queueHeartbeat {
 	}
 	ignored := r.ignoredListLocked()
 	stalled := r.stalledListLocked()
+	lanes := r.lanesSummaryLocked()
 	r.mu.Unlock()
 	sort.Slice(running, func(i, j int) bool {
 		if !running[i].Since.Equal(running[j].Since) {
@@ -130,7 +144,25 @@ func (r *queueRunner) heartbeatSnapshot() queueHeartbeat {
 		ListPausedUntil: paused,
 		IgnoredPRs:      ignored,
 		StalledPRs:      stalled,
+		Lanes:           lanes,
 	}
+}
+
+// lanesSummaryLocked reports every configured model lane in config order, or
+// nil when there are none. The caller holds r.mu.
+func (r *queueRunner) lanesSummaryLocked() []heartbeatLane {
+	if !r.cfg.hasLanes() {
+		return nil
+	}
+	running := r.runningByAgent()
+	var lanes []heartbeatLane
+	for _, a := range r.cfg.Agents {
+		if a.Lane == "" {
+			continue
+		}
+		lanes = append(lanes, heartbeatLane{Name: a.Lane, Room: r.rooms[a.Lane], Running: running[a.Lane], Max: a.Max})
+	}
+	return lanes
 }
 
 // writeHeartbeat writes the heartbeat file atomically. A dry run or a config
@@ -300,6 +332,7 @@ func buildQueueStatus(cfg queueConfig, hb queueHeartbeat, found bool, readErr er
 		ListPausedUntil: hb.ListPausedUntil,
 		IgnoredPRs:      hb.IgnoredPRs,
 		StalledPRs:      hb.StalledPRs,
+		Lanes:           hb.Lanes,
 	}
 	if st.Running == nil {
 		st.Running = []heartbeatRun{}
