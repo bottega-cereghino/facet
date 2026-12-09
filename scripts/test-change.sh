@@ -49,10 +49,14 @@ fewer "t.Fatal, t.Error and t.Fail calls" '\.(Fatal|Fatalf|Fail|FailNow|Error|Er
 fewer "workflow steps" '^ *- (name|run|uses):' '.github/workflows/*.yml'
 fewer "workflow jobs" '^ *runs-on:' '.github/workflows/*.yml'
 
-if git diff -U0 "$base" "$head" -- '*_test.go' | grep -qE '^\+.*\.Skip(Now|f)?\('; then
+# Each diff is captured before it is matched: grep -q exits at the first match and
+# closes the pipe, and the writer would die of SIGPIPE, failing the pipeline under pipefail.
+diff_tests=$(git diff -U0 "$base" "$head" -- '*_test.go')
+if grep -qE '^\+.*\.Skip(Now|f)?\(' <<<"$diff_tests"; then
   reasons+=("it adds a Skip")
 fi
-if git diff -U0 "$base" "$head" -- Makefile | grep -qE '^[-+].*go test'; then
+diff_makefile=$(git diff -U0 "$base" "$head" -- Makefile)
+if grep -qE '^[-+].*go test' <<<"$diff_makefile"; then
   reasons+=("it changes the go test line of the Makefile")
 fi
 
@@ -64,16 +68,20 @@ added() {
 }
 
 lint_reasons=()
-if added '*.go' | grep -qE '//nolint'; then
+added_go=$(added '*.go')
+added_sh=$(added '*.sh' '*.bash' 'Makefile' '.github/workflows/*.yml')
+added_golangci=$(added '.golangci.yml')
+if grep -qE '//nolint' <<<"$added_go"; then
   lint_reasons+=("it adds a //nolint")
 fi
-if added '*.go' | grep -qE '^\+ *(//go:build +ignore|// \+build +ignore)'; then
+if grep -qE '^\+ *(//go:build +ignore|// \+build +ignore)' <<<"$added_go"; then
   lint_reasons+=("it adds a build-ignore constraint")
 fi
-if added '*.sh' '*.bash' 'Makefile' '.github/workflows/*.yml' | grep -qE '# *shellcheck +disable='; then
+if grep -qE '# *shellcheck +disable=' <<<"$added_sh"; then
   lint_reasons+=("it adds a '# shellcheck disable='")
 fi
-if added '.golangci.yml' | grep -vE '^\+ *#' | grep -qiE 'exclu|disable|skip-(dirs|files)|nolint'; then
+golangci_lines=$(grep -vE '^\+ *#' <<<"$added_golangci" || true)
+if grep -qiE 'exclu|disable|skip-(dirs|files)|nolint' <<<"$golangci_lines"; then
   lint_reasons+=("it adds exclusions or disables linters in .golangci.yml")
 fi
 

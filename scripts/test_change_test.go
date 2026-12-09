@@ -109,3 +109,21 @@ func TestGuardGreenRuns(t *testing.T) {
 		t.Fatalf("clean change must pass: %v\n%s", err, out)
 	}
 }
+
+// A suppression marker near the top of a large diff must still fail the guard: grep -q
+// exits at the first match, and the upstream writer must not die of SIGPIPE under pipefail.
+func TestGuardLargeDiffStillRed(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("package x\n\nvar _ = 1 //nolint:unused\n")
+	for i := 0; i < 20000; i++ {
+		b.WriteString("var _ = 2\n")
+	}
+	base := map[string]string{"a.go": "package x\n"}
+	out, err := runGuard(t, base, map[string]string{"a.go": b.String()}, nil, "")
+	if err == nil {
+		t.Fatalf("must fail:\n%s", out)
+	}
+	if !strings.HasPrefix(out, "Fix the root cause") {
+		t.Fatalf("output does not lead with root-cause guidance:\n%s", out)
+	}
+}
