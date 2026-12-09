@@ -423,6 +423,10 @@ type queueRunner struct {
 	// when the last pick found every model lane closed or full.
 	pickRooms map[string]string
 	noLane    bool
+	// idleTotal and idleReasons are the last pick's listed issues and why
+	// each could not start, for the idle log line.
+	idleTotal   int
+	idleReasons map[string]int
 	// active, lastError and heartbeatMu back the heartbeat file.
 	active      map[string]heartbeatRun
 	lastError   string
@@ -613,7 +617,7 @@ func (r *queueRunner) tick(ctx context.Context) (bool, error) {
 		if r.noLane {
 			r.logf("queue: no model lane has room; waiting %s", r.cfg.Wait)
 		} else {
-			r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+			r.logIdle()
 		}
 		r.pause(ctx)
 		return false, nil
@@ -757,7 +761,10 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 	r.recordAuthorSkips(ranked)
 	skip := map[string]bool{}
 	// The census is written after the pick, from what the pick read.
-	defer func() { r.writeCensus(ranked, skip, projects) }()
+	defer func() {
+		r.noteIdleSkips(ranked, skip)
+		r.writeCensus(ranked, skip, projects)
+	}()
 	for {
 		if err := r.skipCapped(ctx, ranked, skip); err != nil {
 			return nil, err
@@ -801,6 +808,44 @@ func (r *queueRunner) candidate(ctx context.Context) (run []queuedIssue, err err
 			r.recordDecision(iss.Repo, strconv.Itoa(iss.Issue.Number), r.laneFor(iss), "skip", why)
 		}
 	}
+}
+
+// noteIdleSkips records how many issues the pick listed and the reason each
+// one could not start.
+func (r *queueRunner) noteIdleSkips(ranked []queuedIssue, skipped map[string]bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.env.now()
+	r.idleTotal = len(ranked)
+	r.idleReasons = map[string]int{}
+	for _, iss := range ranked {
+		r.idleReasons[r.censusReason(iss, now, skipped)]++
+	}
+}
+
+// logIdle says why a pick started nothing: no issue listed, or every listed
+// issue skipped, with a sorted count per reason.
+func (r *queueRunner) logIdle() {
+	r.mu.Lock()
+	total := r.idleTotal
+	parts := make([]string, 0, len(r.idleReasons))
+	for why, n := range r.idleReasons {
+		parts = append(parts, fmt.Sprintf("%d %s", n, why))
+	}
+	r.mu.Unlock()
+	if total == 0 {
+		r.logf("queue: no open issue labelled %s to start; waiting %s", r.cfg.Label, r.cfg.Wait)
+		return
+	}
+	sort.Slice(parts, func(i, j int) bool {
+		ni, _ := strconv.Atoi(strings.Fields(parts[i])[0])
+		nj, _ := strconv.Atoi(strings.Fields(parts[j])[0])
+		if ni != nj {
+			return ni > nj
+		}
+		return parts[i] < parts[j]
+	})
+	r.logf("queue: 0 of %d open issue(s) labelled %s can start (%s); waiting %s", total, r.cfg.Label, strings.Join(parts, ", "), r.cfg.Wait)
 }
 
 func (r *queueRunner) recordBlockedSkips(ranked []queuedIssue) {
@@ -1021,9 +1066,16 @@ func (r *queueRunner) listingPausedUntil() time.Time {
 	return time.Time{}
 }
 
-// blocked reads the runner maps. The caller holds r.mu.
+// blocked reads the runner maps, and drops a done mark that has outlived
+// startedKeep, as newQueueRunner does at start. The caller holds r.mu.
 func (r *queueRunner) blocked(iss queuedIssue, now time.Time) bool {
 	k := iss.key()
+	if r.done[k] && r.state != nil {
+		if at, ok := r.state.Done[k]; ok && !now.Before(at.Add(startedKeep)) {
+			delete(r.done, k)
+			delete(r.state.Done, k)
+		}
+	}
 	if r.authorWhy(iss) != "" {
 		return true
 	}
