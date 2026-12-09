@@ -132,7 +132,7 @@ func TestQueueDropsBuildOutputAfterRunEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			iss := queuedIssue{Repo: "acme/widgets", Issue: openIssue(7, "2026-01-02T00:00:00Z")}
-			r.runOne(context.Background(), []queuedIssue{iss}, nil, "")
+			r.runOne(context.Background(), []queuedIssue{iss}, resolvedAgent{agent: r.cfg.Agents[0]}, "")
 
 			for _, gone := range []string{
 				filepath.Join(ws, "rust-svc", "target"),
@@ -234,7 +234,7 @@ func TestQueueSkipsBuildCleanupWhenWorkspaceInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	iss := queuedIssue{Repo: "acme/widgets", Issue: openIssue(11, "2026-01-02T00:00:00Z")}
-	r.runOne(context.Background(), []queuedIssue{iss}, nil, "")
+	r.runOne(context.Background(), []queuedIssue{iss}, resolvedAgent{agent: r.cfg.Agents[0]}, "")
 
 	if _, err := os.Lstat(filepath.Join(ws, "rust-svc", "target")); err != nil {
 		t.Errorf("expected target to stay while workspace is in use, err=%v", err)

@@ -2153,7 +2153,7 @@ func TestQueueForgetsTheListingWhenARunEnds(t *testing.T) {
 	if got, err := r.listPRs("acme/widgets"); err != nil || len(got) != 0 {
 		t.Fatalf("first listing = %v, %v", got, err)
 	}
-	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "m1")
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, resolvedAgent{agent: r.cfg.Agents[0]}, "m1")
 	// The next tick starts a new round; only the cache can still be stale.
 	r.mu.Lock()
 	r.round = map[string]prListing{}
