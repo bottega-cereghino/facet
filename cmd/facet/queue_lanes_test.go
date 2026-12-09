@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -196,4 +197,146 @@ func TestQueueSpreadsRunsOverModelLanes(t *testing.T) {
 	if got := strings.Count(s.buf.String(), "agent claude"); got != 2 {
 		t.Fatalf("claude runs = %d, want the rest 2:\n%s", got, s.buf.String())
 	}
+}
+
+func roundRobinConfig(strategy string) queueConfig {
+	cfg := modelLanes()
+	cfg.Agents = cfg.Agents[1:]
+	cfg.Agents[1].Max = 0
+	cfg.Lanes = &queueLanes{Command: []string{"lanes"}, Strategy: strategy}
+	return cfg
+}
+
+// pick resolves and advances like start does.
+func pick(t *testing.T, cfg queueConfig, rooms map[string]string) string {
+	t.Helper()
+	a, err := cfg.resolveAgent([]string{"next"}, rooms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.advanceLane(a)
+	return a.name()
+}
+
+func TestLaneStrategyFirstKeepsTheFirstOpenLane(t *testing.T) {
+	for _, strategy := range []string{"", "first"} {
+		cfg := roundRobinConfig(strategy)
+		for i := 0; i < 3; i++ {
+			if got := pick(t, cfg, nil); got != "gemini" {
+				t.Fatalf("strategy %q start %d: %s, want gemini", strategy, i, got)
+			}
+		}
+	}
+}
+
+func TestLaneStrategyRoundRobinCyclesOpenLanes(t *testing.T) {
+	cfg := roundRobinConfig("round-robin")
+	var got []string
+	for i := 0; i < 4; i++ {
+		got = append(got, pick(t, cfg, nil))
+	}
+	if strings.Join(got, ",") != "gemini,codex,claude,gemini" {
+		t.Fatalf("order = %v", got)
+	}
+}
+
+func TestLaneStrategyRoundRobinSkipsClosedAndFullLanes(t *testing.T) {
+	cfg := roundRobinConfig("round-robin")
+	cfg.Agents[1].Max = 1
+	if got := pick(t, cfg, nil); got != "gemini" {
+		t.Fatalf("first = %s", got)
+	}
+	// codex is closed: the cursor sits on it, and claude is next.
+	closed := map[string]string{"codex": "no"}
+	if got := pick(t, cfg, closed); got != "claude" {
+		t.Fatalf("closed codex: %s, want claude", got)
+	}
+	if got := pick(t, cfg, closed); got != "gemini" {
+		t.Fatalf("after claude: %s, want gemini", got)
+	}
+	// codex is full: the same, and it returns once it has room.
+	full := cfg.roomsWithCapacity(nil, map[string]int{"codex": 1})
+	if got := pick(t, cfg, full); got != "claude" {
+		t.Fatalf("full codex: %s, want claude", got)
+	}
+	if got := pick(t, cfg, nil); got != "gemini" {
+		t.Fatalf("after claude: %s, want gemini", got)
+	}
+	if got := pick(t, cfg, nil); got != "codex" {
+		t.Fatalf("codex has room again: %s, want codex", got)
+	}
+}
+
+func TestQueueConfigValidatesLaneStrategy(t *testing.T) {
+	base := `{"repos": ["acme/widgets"], "agents": [{"lane": "a", "command": ["a", "{prompt}"]}], "lanes": {"command": ["lanes"], "strategy": %q}}`
+	for _, v := range []string{"", "first", "round-robin"} {
+		if _, err := loadTempConfig(t, fmt.Sprintf(base, v)); err != nil {
+			t.Fatalf("strategy %q: %v", v, err)
+		}
+	}
+	_, err := loadTempConfig(t, fmt.Sprintf(base, "random"))
+	if err == nil || !strings.Contains(err.Error(), "lanes.strategy") || !strings.Contains(err.Error(), "fix:") {
+		t.Fatalf("unknown strategy: %v", err)
+	}
+}
+
+func TestQueueRoundRobinRunsMatchHeartbeatAgents(t *testing.T) {
+	dir := t.TempDir()
+	hbPath := filepath.Join(dir, "heartbeat.json")
+	cfg := oneAgentConfig([]string{"acme/widgets"})
+	cfg.Max = 3
+	cfg.PerRepo = 3
+	cfg.Heartbeat = hbPath
+	cfg.Lanes = &queueLanes{Command: []string{"lanes"}, Strategy: "round-robin"}
+	cfg.Agents = []queueAgent{
+		{Lane: "gemini", Command: []string{"gemini", "{number}"}},
+		{Lane: "codex", Command: []string{"codex", "{number}"}},
+		{Lane: "claude", Command: []string{"claude", "{number}"}},
+	}
+	var mu sync.Mutex
+	ran := map[string]string{}
+	var order []string
+	release := make(chan struct{})
+	s := startQueue(t, cfg, queueEnv{
+		lanes: func(context.Context, []string) ([]byte, error) { return []byte(`{"lanes":[]}`), nil },
+		list: func(string, string) ([]ghx.Issue, error) {
+			var is []ghx.Issue
+			for n := 1; n <= 3; n++ {
+				is = append(is, labelled(n, fmt.Sprintf("2026-01-0%dT00:00:00Z", n), "t", "next"))
+			}
+			return is, nil
+		},
+		run: func(_ context.Context, _ string, argv []string) error {
+			mu.Lock()
+			ran["acme/widgets#"+argv[1]] = argv[0]
+			order = append(order, argv[0])
+			mu.Unlock()
+			<-release
+			return nil
+		},
+	})
+	waitFor(t, "three runs", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(ran) == 3
+	})
+	hb, found, err := readHeartbeatFile(hbPath)
+	if err != nil || !found {
+		t.Fatalf("heartbeat: found=%v err=%v", found, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hb.Running) != 3 {
+		t.Fatalf("running = %+v", hb.Running)
+	}
+	for _, r := range hb.Running {
+		if ran[r.Issue] != r.Agent {
+			t.Errorf("%s: heartbeat says %s, the command run was %s", r.Issue, r.Agent, ran[r.Issue])
+		}
+	}
+	if strings.Join(order, ",") != "gemini,codex,claude" {
+		t.Errorf("order = %v", order)
+	}
+	close(release)
+	s.stop(t)
 }

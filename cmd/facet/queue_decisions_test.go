@@ -514,7 +514,7 @@ func TestQueueDecisionsExit75WritesNoStartRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, nil, "")
+	r.runOne(context.Background(), []queuedIssue{{Repo: "acme/widgets", Issue: openIssue(1, "2026-01-01T00:00:00Z")}}, resolvedAgent{agent: r.cfg.Agents[0]}, "")
 
 	rows, _ := readDecisionLines(t, logFile)
 	for _, row := range rows {

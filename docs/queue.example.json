@@ -47,7 +47,8 @@
     "logins": ["helper[bot]"]
   },
   "lanes": {
-    "command": ["lanes", "--json"]
+    "command": ["lanes", "--json"],
+    "strategy": "first"
   },
   "serialize": {
     "paths": ["**/*baseline*", "**/config.json", "**/*.lock", "package-lock.json", "go.sum"]

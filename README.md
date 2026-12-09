@@ -482,6 +482,13 @@ replace the empty-label default agent, so the two cannot be set together. An
 agent that still carries a label (`plan-first`, say) is chosen by that label as
 before, and a `lane:` or `model:` label on an issue picks nothing.
 
+`lanes.strategy` sets how the pick goes. `first` (the default, also when
+omitted) is the order above. `round-robin` rotates: each start takes the next
+lane with room after the lane the previous start used, wrapping around, so
+`gemini`, `codex` and `claude` take turns. A closed or full lane is skipped
+for that start and keeps its place in the cycle. Any other value is a config
+error.
+
 When `lanes` is set, the queue runs `lanes.command` once before each start (no
 shell, three seconds). The command prints JSON,
 `{"lanes":[{"lane":"name","room":"yes"}]}`, with `room` of `yes`, `no` or
@@ -515,7 +522,7 @@ never passed through a shell.
 | `decisions` | JSONL file where dispatch decisions (`held`, `released`, `start`, `fix_start`, `skip`, `disk`, `disk_clear`, `ci_wait`, `ci_clear`) are appended, one object per line with `source: "queue"`. A relative path is beside the config file. Omitted uses `FACET_QUEUE_GATE_LOG` or `~/.local/state/fleet/queue-gate.jsonl`. A `skip` row is written once per change of reason for an issue: the same reason on the next ticks writes nothing, a new reason writes again, and so does a skip after the issue started or ended a run. A restart writes each standing skip once more. Rows of every other kind are unchanged. A failed write never stops the queue. |
 | `fix` | how the queue repairs its own red or conflicting pull requests (below). Omitted means the queue never returns to a pull request, and needs no state file. |
 | `authors` | whose issues may start (below). Omitted means issues by an `OWNER`, `MEMBER` or `COLLABORATOR` only. |
-| `lanes` | `command`, a program that prints which lanes have room. Omitted means every lane is open. |
+| `lanes` | `command`, a program that prints which lanes have room. Omitted means every lane is open. `strategy`: `first` (default) or `round-robin`. |
 | `cap` | how often the queue starts standards or CI work, once that repository's own check passes (below). Omitted means no cap. |
 | `disk` | free space and how many issue workspaces may exist before the queue starts no new work (below). Omitted means the queue does not look at either. |
 | `maxWaitingCI` | the most CI jobs that may wait for a runner, counted over `repos`, before the queue starts nothing new. Default 8: 8 waiting starts, 9 holds. A count that cannot be read holds too and is logged, never taken as zero. The log line and a `ci_wait`/`ci_clear` decision row are written once per change. Landing and fixes continue. |

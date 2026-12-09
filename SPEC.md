@@ -20,7 +20,7 @@ Level-1 living spec ([capitolato RULES.md](https://github.com/bottega-cereghino/
 | K09 | Preflight the shared GitHub credential; core stands without it | `cmd/facet/preflight_test.go` | F04, F05 |
 | K10 | `reap` refuses to delete a workspace holding unpushed work; `--reapable`, `--dry-run` | `cmd/facet/reap_test.go`, `cmd/facet/reapable_test.go` | F17-F19, F24 |
 | K11 | `prune` frees rebuildable directories of idle workspaces, only what the listing named | `cmd/facet/prune_test.go` | F20, F21 |
-| K12 | `queue`: one configured agent per `next` issue, with gate, hold, cap, fix and land of its own PRs | `cmd/facet/queue_test.go` and `queue_*_test.go` | F28-F30, F45 |
+| K12 | `queue`: one configured agent per `next` issue, with gate, hold, cap, fix and land of its own PRs; model lanes take `lanes.strategy` `first` (default) or `round-robin` | `cmd/facet/queue_test.go` and `queue_*_test.go` | F28-F30, F45 |
 | K13 | CI gates on every PR: gitleaks, zizmor, CodeQL, shellcheck, title and test-change checks; release-please releases | `.github/workflows/` | F32, F33 |
 
 ## Contracts

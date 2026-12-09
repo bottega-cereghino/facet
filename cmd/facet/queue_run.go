@@ -1188,10 +1188,31 @@ func (r *queueRunner) gate(ctx context.Context, run []queuedIssue, effort string
 	return r.runBounded(ctx, gateArgv(r.cfg, run, effort))
 }
 
+// resolvedAgent is the one answer to which agent a run uses.
+type resolvedAgent struct {
+	agent queueAgent
+	err   error
+}
+
+// resolveStart resolves the run's agent under r.mu and then moves the
+// round-robin cursor past it. Nothing after a start resolves the agent again.
+func (r *queueRunner) resolveStart(run []queuedIssue, rooms map[string]string) resolvedAgent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms)
+	if err == nil {
+		r.cfg.advanceLane(a)
+	}
+	return resolvedAgent{agent: a, err: err}
+}
+
 func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[string]string) {
+	// Resolve the agent once. The run uses this answer, so the name in the
+	// heartbeat and the command that runs cannot differ (#694).
+	res := r.resolveStart(run, rooms)
 	agent := "default"
-	if a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms); err == nil {
-		agent = a.name()
+	if res.err == nil {
+		agent = res.agent.name()
 	}
 	key := run[0].key()
 	r.mu.Lock()
@@ -1225,11 +1246,11 @@ func (r *queueRunner) start(ctx context.Context, run []queuedIssue, rooms map[st
 			r.mu.Unlock()
 			r.writeHeartbeat()
 		}()
-		r.runOne(ctx, run, rooms, marker)
+		r.runOne(ctx, run, res, marker)
 	}()
 }
 
-func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[string]string, marker string) {
+func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, res resolvedAgent, marker string) {
 	if ctx.Err() != nil || len(run) == 0 {
 		return
 	}
@@ -1267,13 +1288,13 @@ func (r *queueRunner) runOne(ctx context.Context, run []queuedIssue, rooms map[s
 		}
 		return
 	}
-	argv, who, cmdSummary, err := r.argvFor(run, ws, effort, rooms, marker)
-	if err != nil {
-		r.setLastError(err.Error())
-		r.logf("queue: %s#%d: %v", iss.Repo, iss.Issue.Number, err)
+	if res.err != nil {
+		r.setLastError(res.err.Error())
+		r.logf("queue: %s#%d: %v", iss.Repo, iss.Issue.Number, res.err)
 		r.deferAll(run, r.deferRetry)
 		return
 	}
+	argv, who, cmdSummary := r.argvFor(run, ws, effort, res.agent, marker)
 	r.logf("queue: %s#%d agent %s effort %s bundle %d in %s", iss.Repo, iss.Issue.Number, who, effort, len(run), ws)
 	startedAt := r.env.now()
 	stopped := false
