@@ -88,6 +88,7 @@ func TestDoneEntryExpiresInMemoryAfterStartedKeep(t *testing.T) {
 	g := newReleaseRig(t)
 	k := "acme/widgets#1"
 	g.issues = []ghx.Issue{openIssue(1, "2026-01-01T00:00:00Z")}
+	g.r.state.Started[k] = startedIssue{Repo: "acme/widgets", Number: 1, At: g.now, Marker: testMarker(1)}
 	g.r.markRunDone([]queuedIssue{{Repo: "acme/widgets", Issue: g.issues[0]}})
 	if !g.r.done[k] || g.r.state.Done[k].IsZero() {
 		t.Fatal("run not marked done")
@@ -125,6 +126,7 @@ func TestIdleLogDistinguishesZeroListedFromAllSkipped(t *testing.T) {
 		openIssue(4, "2026-01-04T00:00:00Z"),
 		openIssue(5, "2026-01-05T00:00:00Z"),
 	}
+	g.r.state.Started["acme/widgets#4"] = startedIssue{Repo: "acme/widgets", Number: 4, At: g.now, Marker: testMarker(4)}
 	g.r.done["acme/widgets#4"] = true
 	g.r.retryAt["acme/widgets#5"] = g.now.Add(time.Hour)
 	want = stamp + " queue: 0 of 5 open issue(s) labelled " + g.r.cfg.Label +

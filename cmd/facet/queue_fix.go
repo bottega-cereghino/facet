@@ -409,9 +409,16 @@ func (r *queueRunner) forgetStarted(iss queuedIssue) {
 	k := iss.key()
 	r.mu.Lock()
 	s, ok := r.state.Started[k]
-	// An issue started a moment ago may not have opened its pull request.
-	// One whose pull request was seen has opened it.
-	recent := ok && s.PR == 0 && r.env.now().Before(s.At.Add(startedKeep))
+	// An agent that exited a moment ago may not have its pull request listed
+	// yet. One whose pull request was seen has opened it, and one that exited
+	// longer ago has had its pull request closed (#691). Without a done mark
+	// the start itself is the clock.
+	now := r.env.now()
+	grace := s.At.Add(startedKeep)
+	if doneAt, exited := r.state.Done[k]; exited {
+		grace = doneAt.Add(prGrace)
+	}
+	recent := ok && s.PR == 0 && now.Before(grace)
 	_, fixed := r.state.Fixes[k]
 	if !ok || (recent && !fixed) {
 		r.mu.Unlock()
@@ -534,6 +541,10 @@ func (r *queueRunner) releaseBlockedFix(issues []queuedIssue) []string {
 // startedKeep is how long a started issue with no open pull request stays
 // in the state. Its agent may still be about to open one.
 const startedKeep = 24 * time.Hour
+
+// prGrace is how long after an agent exits its pull request may still be
+// missing from a listing.
+const prGrace = 10 * time.Minute
 
 // block labels the issue and stops fixing it. A label that cannot be added
 // is tried again after wait, not every tick, so the issue is not left

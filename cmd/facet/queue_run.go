@@ -1075,6 +1075,13 @@ func (r *queueRunner) blocked(iss queuedIssue, now time.Time) bool {
 			delete(r.done, k)
 			delete(r.state.Done, k)
 		}
+		// A done mark with no started record is an orphan: nothing else
+		// clears it before startedKeep. withOpenPR still guards a pull request
+		// that is open (#691).
+		if _, started := r.state.Started[k]; !started && !r.inflight[k] {
+			delete(r.done, k)
+			delete(r.state.Done, k)
+		}
 	}
 	if r.authorWhy(iss) != "" {
 		return true

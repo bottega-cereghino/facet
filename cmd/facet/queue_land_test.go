@@ -991,14 +991,16 @@ func TestQueueDoesNotTouchARecordedPRFromAFork(t *testing.T) {
 	}
 }
 
-// An agent that exited without a pull request is not started again, but only
-// for startedKeep: a done entry past it is dropped when the state loads.
+// An agent that exited without a pull request is not started again while
+// its pull request may still be appearing (prGrace), and a done entry past
+// startedKeep is dropped when the state loads.
 func TestQueueDoneEntriesExpire(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "log")
 	cfg := fixQueue(t, log)
 	st := newQueueState()
 	st.Done["acme/widgets#5"] = time.Now().Add(-startedKeep - time.Hour)
-	st.Done["acme/widgets#6"] = time.Now().Add(-time.Hour)
+	st.Done["acme/widgets#6"] = time.Now().Add(-time.Minute)
+	st.Started["acme/widgets#6"] = startedIssue{Repo: "acme/widgets", Number: 6, At: time.Now().Add(-time.Minute), Marker: testMarker(6)}
 	if err := st.save(cfg.State); err != nil {
 		t.Fatal(err)
 	}
