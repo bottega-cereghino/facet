@@ -107,12 +107,8 @@ func joinsBundle(cfg queueConfig, primary, iss queuedIssue, who, effort string, 
 	return ok && gotWho == who && strings.EqualFold(gotEffort, effort)
 }
 
-func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[string]string, marker string) ([]string, string, string, error) {
+func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, a queueAgent, marker string) ([]string, string, string) {
 	iss := run[0]
-	a, err := r.cfg.resolveAgent(iss.Issue.LabelNames(), rooms)
-	if err != nil {
-		return nil, "", "", err
-	}
 	vars := queueVars(r.cfg, run, ws, effort)
 	// prompt is expanded first, then dropped in as a single value, so a title
 	// is not scanned for further placeholders.
@@ -126,7 +122,7 @@ func (r *queueRunner) argvFor(run []queuedIssue, ws, effort string, rooms map[st
 		out[i] = expand(arg, vars)
 	}
 	who := a.name()
-	return out, who, commandSummary(a.Command, out), nil
+	return out, who, commandSummary(a.Command, out)
 }
 
 // queueVars is the placeholders one run substitutes. {prompt} is added by

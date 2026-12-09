@@ -21,13 +21,24 @@ const lanesTimeout = 3 * time.Second
 
 // queueLanesFile is the JSON shape of the lanes block, before checks.
 type queueLanesFile struct {
-	Command []string `json:"command"`
+	Command  []string `json:"command"`
+	Strategy string   `json:"strategy"`
 }
+
+const (
+	laneStrategyFirst      = "first"
+	laneStrategyRoundRobin = "round-robin"
+)
 
 // queueLanes is a validated lanes block. Command prints which plans have
 // room.
 type queueLanes struct {
 	Command []string
+	// Strategy is "first" (or "", the default) or "round-robin".
+	Strategy string
+	// cursor is the index, among the model lanes, where the round-robin pick
+	// begins. It is read and written only with queueRunner.mu held.
+	cursor int
 }
 
 func normalizeLanes(raw *queueLanesFile) (*queueLanes, error) {
@@ -39,7 +50,15 @@ func normalizeLanes(raw *queueLanesFile) (*queueLanes, error) {
 	}
 	cmd := append([]string(nil), raw.Command...)
 	cmd[0] = strings.TrimSpace(cmd[0])
-	return &queueLanes{Command: cmd}, nil
+	strategy := strings.ToLower(strings.TrimSpace(raw.Strategy))
+	switch strategy {
+	case "", laneStrategyFirst:
+		strategy = laneStrategyFirst
+	case laneStrategyRoundRobin:
+	default:
+		return nil, fmt.Errorf("queue config: lanes.strategy %q is unknown\nfix: set strategy to %q (the default) or %q, or omit it", raw.Strategy, laneStrategyFirst, laneStrategyRoundRobin)
+	}
+	return &queueLanes{Command: cmd, Strategy: strategy}, nil
 }
 
 // resolveAgent is agentFor, except that a model lane resolves to the first
@@ -74,16 +93,56 @@ func (c queueConfig) hasLanes() bool {
 	return false
 }
 
-// openLane is the first model lane, in config order, whose room is not
-// "no". A lane the lanes command does not name is open: not knowing is not
-// a closed lane.
+// roundRobin reports that model lanes rotate.
+func (c queueConfig) roundRobin() bool {
+	return c.Lanes != nil && c.Lanes.Strategy == laneStrategyRoundRobin
+}
+
+// openLane is the model lane the next start uses. With the default strategy
+// that is the first lane, in config order, whose room is not "no". With
+// round-robin it is the first such lane at or after the cursor, wrapping
+// around. A lane the lanes command does not name is open: not knowing is not
+// a closed lane. With round-robin the caller holds r.mu, which guards the
+// cursor.
 func (c queueConfig) openLane(rooms map[string]string) (queueAgent, bool) {
+	var lanes []queueAgent
 	for _, a := range c.Agents {
-		if a.Lane != "" && !strings.EqualFold(rooms[a.Lane], "no") {
+		if a.Lane != "" {
+			lanes = append(lanes, a)
+		}
+	}
+	start := 0
+	if c.roundRobin() && len(lanes) > 0 {
+		start = c.Lanes.cursor % len(lanes)
+	}
+	for i := range lanes {
+		a := lanes[(start+i)%len(lanes)]
+		if !strings.EqualFold(rooms[a.Lane], "no") {
 			return a, true
 		}
 	}
 	return queueAgent{}, false
+}
+
+// advanceLane moves the round-robin cursor past the lane a start used. The
+// caller holds r.mu. It does nothing for the default strategy.
+func (c queueConfig) advanceLane(a queueAgent) {
+	if !c.roundRobin() || a.Lane == "" {
+		return
+	}
+	n, idx := 0, -1
+	for _, x := range c.Agents {
+		if x.Lane == "" {
+			continue
+		}
+		if x.Lane == a.Lane {
+			idx = n
+		}
+		n++
+	}
+	if idx >= 0 {
+		c.Lanes.cursor = (idx + 1) % n
+	}
 }
 
 // roomsWithCapacity is rooms plus a "no" for each model lane that already

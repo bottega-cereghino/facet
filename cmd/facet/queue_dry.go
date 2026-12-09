@@ -89,7 +89,12 @@ func dryQueue(ctx context.Context, cfg queueConfig, env queueEnv) error {
 			r.logf("dry-run: would not start %s#%d: gate: %s", run[0].Repo, run[0].Issue.Number, err.Error())
 			return nil
 		}
+		r.mu.Lock()
 		a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), r.pickRooms)
+		if err == nil {
+			r.cfg.advanceLane(a)
+		}
+		r.mu.Unlock()
 		if err != nil {
 			r.logf("dry-run: would not start %s#%d: %v", run[0].Repo, run[0].Issue.Number, err)
 			return nil
