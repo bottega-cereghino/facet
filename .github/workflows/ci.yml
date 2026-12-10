@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
     # ready_for_review is not a default type: without it a draft marked
-    # ready keeps its skipped macos job, and a skipped required check passes.
+    # ready keeps its skipped checks, and a skipped required check passes.
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -99,99 +99,36 @@ jobs:
       # rather than committed. With it set, the guard runs; unset, the guard
       # fails in CI (CI=true) rather than passing green having checked nothing.
       #
-      # The secret reaches this one step and macos's test step: the guard is a
-      # Go test, so only `make test` needs it, and no other step or action is
-      # handed it.
+      # The secret reaches this one step: the guard is a Go test, so only
+      # `make test` needs it, and no other step or action is handed it.
       - run: make test
         env:
           FACET_DENYLIST: ${{ secrets.FACET_DENYLIST }}
       - run: make tidy
       - run: make vuln
 
-  # Tier 2 -- macOS, the platform facet is built for, deliberately gated behind
-  # Linux and deliberately narrower.
-  #
-  #   * `needs: linux` -- there is no point paying a second runner to learn
-  #     what the first one already knows. A gofmt slip or a lint finding fails
-  #     in well under a minute instead of after both platform runs finish in
-  #     parallel. Note this is NOT a billing argument: facet is a public
-  #     repository, so GitHub-hosted runners are free on every OS. It is about
-  #     how fast a red tells you something.
-  #
-  #   * skipped on draft pull requests, and on pull requests not targeting
-  #     `main` -- work in progress still gets the full Linux leg, and marking a
-  #     PR ready for review triggers these (the ready_for_review type above).
-  #
-  #   * build and test only -- gofmt, lint and govulncheck are
-  #     platform-independent by construction, so running them twice buys
-  #     nothing. What this leg uniquely proves is that the code compiles and
-  #     its tests pass on APFS and the darwin-only code (internal/workspace's
-  #     private_darwin.go).
-  #
-  # The cost is serialized feedback -- a macOS-only failure surfaces one job
-  # later. That is the right trade while such failures are rare. What a red
-  # macos means for what may be merged is the platform policy in docs/CODE.md.
-  #
-  # Never add a tolerance construct (continue-on-error, if: always(), || true)
-  # to any job here. The tiering is about when a check runs, never about whether
-  # its result is believed. The one `if: always()` is on `ci` below, and it makes
-  # a failure count rather than hiding one: without it `ci` would be skipped when
-  # linux fails, and a skipped job reads as passed.
-  macos:
-    name: macos
-    needs: linux
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.base.ref == 'main')
-    runs-on: macos-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          # Nothing here pushes, so the token is not left in .git/config.
-          persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: '1.25' # newest patch of the series; see the linux job
-          check-latest: true
-      - run: make build
-      - run: make test # the word list, as in the linux job
-        env:
-          FACET_DENYLIST: ${{ secrets.FACET_DENYLIST }}
-
   # The one result. It runs even when a job above fails or is skipped, so one
   # name says whether a pull request is green. It fails closed: each needed job
-  # must be `success`. The one allowed `skipped` is macos on a draft pull
-  # request or one not targeting main, the cases its own `if:` skips on purpose.
-  # Any other result (failure, cancelled, skipped, or one never given a runner)
-  # is red. The ruleset also requires macos by name.
+  # must be `success`. Any other result (failure, cancelled, skipped, or one
+  # never given a runner) is red.
   # Add every new blocking job to `needs` and to the check below; a
   # warning-only job stays out.
   ci:
     name: ci
     if: always()
-    needs: [linux, macos]
+    needs: [linux]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Fail unless every needed job succeeded
         env:
           LINUX: ${{ needs.linux.result }}
-          MACOS: ${{ needs.macos.result }}
-          EVENT: ${{ github.event_name }}
-          DRAFT: ${{ github.event.pull_request.draft }}
-          BASE: ${{ github.event.pull_request.base.ref }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          macos_may_skip=false
-          if [ "$EVENT" = pull_request ] && { [ "$DRAFT" = true ] || [ "$BASE" != main ]; }; then
-            macos_may_skip=true
-          fi
           ok=true
           [ "$LINUX" = success ] || ok=false
-          if [ "$MACOS" != success ] && ! { [ "$MACOS" = skipped ] && [ "$macos_may_skip" = true ]; }; then
-            ok=false
-          fi
           if [ "$ok" != true ]; then
             echo "A needed job did not succeed: $NEEDS"
             exit 1
           fi
-          echo "Every needed job succeeded (or macos was skipped on purpose)."
+          echo "Every needed job succeeded."

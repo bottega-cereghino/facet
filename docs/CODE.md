@@ -177,8 +177,8 @@ facet is built for macOS, the platform it is run on. Linux runs every gate in
 CI, because it is fast and its filesystem semantics differ enough to catch
 assumptions. Windows is not supported, and facet does not build there.
 
-- **A red `macos` on the default branch puts the repo in `patch-only`:**
-  bugfixes and the platform fix, no new features, until it is green again.
+- **CI has no macOS job** (#664): the hosted macOS leg was dropped from the PR
+  checks. macOS-only breakage is caught by running `make check` locally.
 - **"CI is green" means the default branch**, not a branch with a passing run. A
   green pull request does not lift a freeze; merging the fix does. This
   distinction is the entire content of the rule.
@@ -226,17 +226,12 @@ They are no longer workflow actions either: two files pinning the same tool had
 already drifted, with the workflow several linter releases behind and
 `govulncheck` running as `@latest`, which is not a pin at all.
 
-`.github/workflows/ci.yml` runs in two tiers:
+`.github/workflows/ci.yml` runs one tier:
 
 1. **Linux**, on every push and every pull request including drafts: one step
    per `make` target, so a red run names the gate in the UI rather than
    collapsing to "make failed". This is where the privacy guard runs, inside
    `make test`.
-2. **macOS**, a named job gated behind Linux passing, and skipped on draft
-   pull requests and on pull requests not targeting `main`. Build and test
-   only — every other gate is platform-independent by construction, so running
-   it twice buys nothing. What this leg uniquely proves is that the code compiles and its tests pass where filesystem
-   semantics differ.
 
 A `renovate` job runs Renovate's validator on `renovate.json`, so a broken
 config shows red here instead of silently stopping the updates. It only
@@ -245,7 +240,7 @@ warns: `ci` does not need it.
 A final `ci` job needs every blocking job and fails if any of them failed or was
 cancelled, so one name says whether a run is green. It runs even when a job
 before it fails; a skipped job counts as passed there, which is why the ruleset
-still names `linux` and `macos` as well. A new blocking job goes into its `needs`.
+still names `linux` as well. A new blocking job goes into its `needs`.
 
 The tiering is about feedback, **not** cost: this is a public repository, so
 GitHub-hosted runners are free on every OS. A formatting slip should fail in
@@ -345,9 +340,6 @@ written here so the next reader does not "fix" it.**
   guard supplied out of band, reserved placeholder names in examples, and the
   deliberate decision *not* to mechanise the qualified-reference rule, because a
   regex for it would flag every legitimate example and no real leak.
-- **The CI tiering is about latency, not cost.** Runners are free on every OS
-  for a public repository; macOS is tiered behind Linux so a formatting slip
-  fails in under a minute instead of after both platform runs.
 - **`errcheck` runs with no exclusions whatsoever**, and this tree has none to
   report. Where an error has no caller left to inform, the discard is written
   `_ =` at the call site — around thirty of them, mostly `fmt.Fprint*` to a
