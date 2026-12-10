@@ -492,6 +492,9 @@ func newQueueRunner(cfg queueConfig, env queueEnv, dry bool) (*queueRunner, erro
 		}
 		r.state = st
 		r.stalls = st.Stalls
+		if cfg.roundRobin() && st.LaneCursor != "" {
+			cfg.restoreLaneCursor(st.LaneCursor)
+		}
 		now := env.now()
 		for k, at := range st.Done {
 			if !now.Before(at.Add(startedKeep)) {
@@ -1198,10 +1201,18 @@ type resolvedAgent struct {
 // round-robin cursor past it. Nothing after a start resolves the agent again.
 func (r *queueRunner) resolveStart(run []queuedIssue, rooms map[string]string) resolvedAgent {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	a, err := r.cfg.resolveAgent(run[0].Issue.LabelNames(), rooms)
+	persist := false
 	if err == nil {
 		r.cfg.advanceLane(a)
+		if r.cfg.roundRobin() && r.state != nil && a.Lane != "" {
+			r.state.LaneCursor = r.cfg.cursorLane()
+			persist = true
+		}
+	}
+	r.mu.Unlock()
+	if persist {
+		r.saveState()
 	}
 	return resolvedAgent{agent: a, err: err}
 }

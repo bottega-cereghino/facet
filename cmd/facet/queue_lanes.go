@@ -145,6 +145,38 @@ func (c queueConfig) advanceLane(a queueAgent) {
 	}
 }
 
+// cursorLane is the name of the model lane at the round-robin cursor, or ""
+// when there is none. The caller holds r.mu.
+func (c queueConfig) cursorLane() string {
+	var names []string
+	for _, a := range c.Agents {
+		if a.Lane != "" {
+			names = append(names, a.Lane)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return names[c.Lanes.cursor%len(names)]
+}
+
+// restoreLaneCursor points the cursor at the saved lane. A lane no longer in
+// config leaves the cursor at 0.
+func (c queueConfig) restoreLaneCursor(name string) {
+	n := 0
+	for _, a := range c.Agents {
+		if a.Lane == "" {
+			continue
+		}
+		if a.Lane == name {
+			c.Lanes.cursor = n
+			return
+		}
+		n++
+	}
+	c.Lanes.cursor = 0
+}
+
 // roomsWithCapacity is rooms plus a "no" for each model lane that already
 // has Max runs going. running is the number of runs per agent name. The
 // result is a new map, so the pick and the run it starts share one answer.

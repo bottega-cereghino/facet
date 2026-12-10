@@ -340,3 +340,97 @@ func TestQueueRoundRobinRunsMatchHeartbeatAgents(t *testing.T) {
 	close(release)
 	s.stop(t)
 }
+
+func cursorRunner(t *testing.T, statePath string) *queueRunner {
+	t.Helper()
+	cfg := roundRobinConfig("round-robin")
+	cfg.State = statePath
+	r, err := newQueueRunner(cfg, queueEnv{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRoundRobinCursorSurvivesARestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	run := []queuedIssue{{Repo: "acme/widgets", Issue: labelled(1, "2026-01-01T00:00:00Z", "t", "next")}}
+	first := cursorRunner(t, path)
+	a := first.resolveStart(run, nil)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+	st, err := loadQueueState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LaneCursor == "" || st.LaneCursor == a.agent.Lane {
+		t.Fatalf("saved cursor = %q after starting %q, want the next lane", st.LaneCursor, a.agent.Lane)
+	}
+	second := cursorRunner(t, path)
+	b := second.resolveStart(run, nil)
+	if b.err != nil {
+		t.Fatal(b.err)
+	}
+	if b.agent.Lane != st.LaneCursor || b.agent.Lane == a.agent.Lane {
+		t.Fatalf("after restart picked %q, want %q", b.agent.Lane, st.LaneCursor)
+	}
+}
+
+func TestRoundRobinUnknownSavedLaneFallsBackToFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	st := &queueState{LaneCursor: "retired"}
+	if err := st.save(path); err != nil {
+		t.Fatal(err)
+	}
+	r := cursorRunner(t, path)
+	if r.cfg.Lanes.cursor != 0 {
+		t.Fatalf("cursor = %d, want 0", r.cfg.Lanes.cursor)
+	}
+	run := []queuedIssue{{Repo: "acme/widgets", Issue: labelled(1, "2026-01-01T00:00:00Z", "t", "next")}}
+	if got := r.resolveStart(run, nil).agent.Lane; got != r.cfg.Agents[0].Lane {
+		t.Fatalf("picked %q, want %q", got, r.cfg.Agents[0].Lane)
+	}
+}
+
+func TestQueueRoundRobinContinuesAfterRestartEndToEnd(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	runOnce := func(number int) string {
+		cfg := oneAgentConfig([]string{"acme/widgets"})
+		cfg.State = path
+		cfg.Lanes = &queueLanes{Command: []string{"lanes"}, Strategy: "round-robin"}
+		cfg.Agents = []queueAgent{
+			{Lane: "gemini", Command: []string{"gemini", "{number}"}},
+			{Lane: "codex", Command: []string{"codex", "{number}"}},
+		}
+		var mu sync.Mutex
+		var lane string
+		s := startQueue(t, cfg, queueEnv{
+			lanes: func(context.Context, []string) ([]byte, error) { return []byte(`{"lanes":[]}`), nil },
+			list: func(string, string) ([]ghx.Issue, error) {
+				return []ghx.Issue{labelled(number, "2026-01-01T00:00:00Z", "t", "next")}, nil
+			},
+			run: func(_ context.Context, _ string, argv []string) error {
+				mu.Lock()
+				lane = argv[0]
+				mu.Unlock()
+				return nil
+			},
+		})
+		waitFor(t, "a run", func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return lane != ""
+		})
+		s.stop(t)
+		mu.Lock()
+		defer mu.Unlock()
+		return lane
+	}
+	if got := runOnce(1); got != "gemini" {
+		t.Fatalf("first start = %s, want gemini", got)
+	}
+	if got := runOnce(2); got != "codex" {
+		t.Fatalf("start after restart = %s, want codex", got)
+	}
+}
