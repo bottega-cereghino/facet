@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -410,5 +411,19 @@ func printQueueStatusText(out io.Writer, path string, st queueStatusJSON, missin
 	}
 	for _, p := range st.StalledPRs {
 		_, _ = fmt.Fprintln(out, p.warning())
+	}
+	if len(st.Lanes) > 0 {
+		_, _ = fmt.Fprintln(out, "lanes:")
+		for _, l := range st.Lanes {
+			room := l.Room
+			if room == "" {
+				room = "open"
+			}
+			running := strconv.Itoa(l.Running)
+			if l.Max > 0 {
+				running = fmt.Sprintf("%d/%d", l.Running, l.Max)
+			}
+			_, _ = fmt.Fprintf(out, "  %s: room %s, running %s\n", l.Name, room, running)
+		}
 	}
 }
