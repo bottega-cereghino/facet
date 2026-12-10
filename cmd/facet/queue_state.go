@@ -48,6 +48,10 @@ type queueState struct {
 	// landing, keyed by repo#pr, so a restart neither starts the 2 hour
 	// clock again nor posts the notice a second time.
 	Stalls map[string]*stallRecord `json:"stalls,omitempty"`
+	// LaneCursor is the name of the model lane the round-robin pick tries
+	// next, so a restart continues the cycle. A name, not an index, stays
+	// right when agents are reordered or added.
+	LaneCursor string `json:"lane_cursor,omitempty"`
 }
 
 // noPRRecord is one issue's count of exits without a pull request. Blocked
