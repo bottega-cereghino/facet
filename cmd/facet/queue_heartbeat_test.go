@@ -465,3 +465,34 @@ func TestQueueHeartbeatOmitsLanesWithoutModelLanes(t *testing.T) {
 		t.Fatalf("json = %s err=%v", b, err)
 	}
 }
+
+func TestPrintQueueStatusTextLanes(t *testing.T) {
+	base := queueStatusJSON{State: "idle", Running: []heartbeatRun{}, Held: []string{}}
+
+	var without bytes.Buffer
+	printQueueStatusText(&without, "hb.json", base, false)
+	if strings.Contains(without.String(), "lanes:") {
+		t.Fatalf("unexpected lanes section:\n%s", without.String())
+	}
+
+	withLanes := base
+	withLanes.Lanes = []heartbeatLane{
+		{Name: "fast", Room: "yes", Running: 1, Max: 2},
+		{Name: "slow", Room: "no", Running: 3, Max: 0},
+		{Name: "odd", Room: "unknown", Running: 0, Max: 1},
+		{Name: "free", Room: "", Running: 0, Max: 0},
+	}
+	var with bytes.Buffer
+	printQueueStatusText(&with, "hb.json", withLanes, false)
+	want := "lanes:\n" +
+		"  fast: room yes, running 1/2\n" +
+		"  slow: room no, running 3\n" +
+		"  odd: room unknown, running 0/1\n" +
+		"  free: room open, running 0\n"
+	if !strings.HasSuffix(with.String(), want) {
+		t.Fatalf("lanes output mismatch:\n%s", with.String())
+	}
+	if !strings.HasPrefix(with.String(), without.String()) {
+		t.Fatalf("existing output changed:\n%s", with.String())
+	}
+}
